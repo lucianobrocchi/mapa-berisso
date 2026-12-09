@@ -1,13 +1,8 @@
 {
-  // Publicación en Cloudflare: correr `npx wrangler deploy` desde esta carpeta.
-  // URL: https://mapa-berisso.lucianobrocchi.workers.dev
-  "$schema": "node_modules/wrangler/config-schema.json",
+  // La app se publica en Cloudflare Pages: https://mapa-berisso.pages.dev
+  // Para publicar: correr publicar.cmd (copia los 4 archivos a .publicar y los sube).
+  // OJO: no usar `wrangler deploy` (eso es para Workers y pisaría la redirección vieja de workers.dev).
   "name": "mapa-berisso",
-  "compatibility_date": "2026-10-23",
-  "observability": {
-    "enabled": true
-  },
-  "assets": {
-    "directory": "."
-  }
+  "pages_build_output_dir": "./.publicar",
+  "compatibility_date": "2026-10-23"
 }

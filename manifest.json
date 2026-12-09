@@ -1,14 +1,15 @@
 {
   "name": "Reparto de Cédulas",
   "short_name": "Cédulas",
-  "description": "Mapa y recorrido para notificadores judiciales: domicilios, fotos, notas y GPS.",
+  "description": "Mapa y recorrido para notificadores: domicilios, rutas por las calles, navegación paso a paso, fotos y notas.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#1565c0",
-  "theme_color": "#1565c0",
+  "background_color": "#f4f5fa",
+  "theme_color": "#3b5bdb",
   "lang": "es-AR",
+  "categories": ["productivity", "navigation"],
   "icons": [
     { "src": "icono.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
     { "src": "icono.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
