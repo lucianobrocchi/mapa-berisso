@@ -548,7 +548,7 @@ body.navegando #top, body.navegando #fabs, body.navegando #sheet{opacity:0!impor
    fotos en IndexedDB, el resto en localStorage.
    ============================================================ */
 'use strict';
-const VERSION = '4.0';
+const VERSION = '4.1';
 
 /* ---------- Íconos (trazos propios, estilo lineal) ---------- */
 const ICONOS = {
@@ -696,19 +696,22 @@ function delFoto(id){ return new Promise(res=>{ if(!db) return res(); const r=st
 function delFotosDeStop(stopId){ return getFotos(stopId).then(fs=>Promise.all(fs.map(f=>delFoto(f.id)))); }
 
 /* ---------- Avisos con "Deshacer" ---------- */
-let _tToast = null;
+let _tToast = null, _alCerrarPend = null;
 function toast(msg, opt){
   opt = opt || {};
+  // Si el aviso anterior tenía algo pendiente (ej: borrar fotos al no deshacer), se confirma ahora
+  if(_alCerrarPend){ const f = _alCerrarPend; _alCerrarPend = null; try{ f(); }catch(e){} }
   const t = $('#toast'), a = $('#toastAcc');
   $('#toastTxt').textContent = msg;
   t.classList.toggle('arriba', !!opt.arriba);
+  _alCerrarPend = opt.alCerrar || null;
   if(opt.accion){
     a.hidden = false; a.textContent = opt.accion;
-    a.onclick = ()=>{ t.classList.remove('ver'); clearTimeout(_tToast); try{ opt.fn(); }catch(e){} };
+    a.onclick = ()=>{ t.classList.remove('ver'); clearTimeout(_tToast); _alCerrarPend = null; try{ opt.fn(); }catch(e){} };
   }else{ a.hidden = true; a.onclick = null; }
   t.classList.add('ver');
   clearTimeout(_tToast);
-  _tToast = setTimeout(()=>{ t.classList.remove('ver'); if(opt.alCerrar) opt.alCerrar(); }, opt.ms || (opt.accion ? 5500 : 2800));
+  _tToast = setTimeout(()=>{ t.classList.remove('ver'); if(_alCerrarPend){ const f = _alCerrarPend; _alCerrarPend = null; try{ f(); }catch(e){} } }, opt.ms || (opt.accion ? 5500 : 2800));
 }
 
 /* ---------- Diálogos propios (en vez de prompt/confirm del navegador) ---------- */
@@ -1023,6 +1026,13 @@ function pintarLista(){
     return;
   }
   const vis = stops.map((s,i)=>({s,i})).filter(x=> coincide(x.s));
+  // Atajo para limpiar: aparece al filtrar las notificadas
+  const botonLimpiar = $('#btnLimpiarNotif');
+  if(botonLimpiar) botonLimpiar.remove();
+  if(filtro === 'notificada' && conteo.notificada){
+    cont.insertAdjacentHTML('beforebegin', `<button class="btn peligro" id="btnLimpiarNotif" style="width:100%;margin:4px 0 8px">${ic('trash')}<span>Borrar las ${conteo.notificada} notificadas</span></button>`);
+    $('#btnLimpiarNotif').onclick = borrarNotificadas;
+  }
   if(!vis.length){ cont.innerHTML = `<div class="vacio"><p>No hay domicilios con ese filtro.</p></div>`; return; }
   cont.innerHTML = vis.map(({s,i})=> htmlItem(s,i)).join('');
   vis.forEach(({s})=> contarFotos(s.id).then(n=>{
@@ -1142,6 +1152,22 @@ function cambiarEstado(id, k, opt){
       guardar(); claveRuta = ''; redibujar();
     }});
   }
+}
+
+/* Borrar todas las notificadas de una vez (con "Deshacer"; las fotos se borran recién al vencer el aviso) */
+async function borrarNotificadas(){
+  const notif = stops.filter(s=> s.estado === 'notificada');
+  if(!notif.length){ toast('No hay domicilios notificados para borrar'); return; }
+  if(!await confirmar(`¿Borrar las ${notif.length} notificadas?`, 'Se sacan del recorrido junto con sus fotos. Las pendientes y las que no estaba quedan.', {si:'Borrar', peligro:true})) return;
+  const antes = stops.slice();
+  stops = stops.filter(s=> s.estado !== 'notificada');
+  if(filtro === 'notificada') filtro = 'todos';
+  guardar(); claveRuta = ''; redibujar(); vib(15);
+  registrar('limpiar', {paradas: notif.length});
+  let deshecho = false;
+  toast(`Se borraron ${notif.length} notificada${notif.length===1?'':'s'}`, {accion:'Deshacer',
+    fn:()=>{ deshecho = true; stops = antes; guardar(); claveRuta = ''; redibujar(); },
+    alCerrar:()=>{ if(!deshecho) notif.forEach(s=> delFotosDeStop(s.id)); }});
 }
 
 /* Mover a un lugar exacto (ej: del 55 al 6) */
@@ -1863,6 +1889,7 @@ $('#btnMas').onclick = ()=>{
     ${opcion('mCopiar','copy','Copiar respaldo','Texto con los domicilios (sin fotos)')}
     ${opcion('mPegar','upload','Restaurar respaldo','Desde un texto copiado antes')}
     ${opcion('mActualizar','refresh','Actualizar la app','Si no ves los últimos cambios')}
+    ${opcion('mLimpiar','check','Borrar las notificadas', (()=>{ const n = stops.filter(s=>s.estado==='notificada').length; return n ? `Saca de una los ${n} ya notificados` : 'No hay notificados todavía'; })(), 'peligro')}
     ${opcion('mBorrar','trash','Vaciar este recorrido','Borra todos sus domicilios y fotos','peligro')}
     <div class="version">Reparto de Cédulas · versión ${VERSION}${UMAMI_ID && !estadisticasActivas() ? ' · este aparato no se cuenta' : ''}</div>`, ()=>{
     $('#mAct').onclick = ()=>{ cerrarHoja(); abrirActividad(); };
@@ -1876,6 +1903,7 @@ $('#btnMas').onclick = ()=>{
     $('#mCopiar').onclick = ()=>{ cerrarHoja(); copiarTexto(JSON.stringify(stops), null, 'Respaldo copiado'); };
     $('#mPegar').onclick = ()=>{ cerrarHoja(); pegarRespaldo(); };
     $('#mActualizar').onclick = actualizarApp;
+    $('#mLimpiar').onclick = ()=>{ cerrarHoja(); borrarNotificadas(); };
     $('#mBorrar').onclick = ()=>{ cerrarHoja(); vaciarRecorrido(); };
   });
 };
@@ -2201,7 +2229,7 @@ const EVENTOS_PERMITIDOS = {
   dia_activo:['dispositivo'], activa:[], ordenar:['paradas','metodo'], navegar:['modo'], llegada:[],
   domicilio:['via'], resultado:['estado'], foto:[], reordenar:['tipo'], salida:['tipo'], compartir:[],
   informe:[], recorrido_nuevo:[], recorrido_importado:['paradas'], importar_lista:['paradas'],
-  exportar:[], actividad:[], capa:['tipo'],
+  exportar:[], actividad:[], capa:['tipo'], limpiar:['paradas'],
 };
 let _pageviewEnviado = false, _umamiListo = false; const _colaEventos = [];
 (function(){
