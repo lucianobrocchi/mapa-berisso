@@ -548,7 +548,7 @@ body.navegando #top, body.navegando #fabs, body.navegando #sheet{opacity:0!impor
    fotos en IndexedDB, el resto en localStorage.
    ============================================================ */
 'use strict';
-const VERSION = '4.1';
+const VERSION = '4.2';
 
 /* ---------- Íconos (trazos propios, estilo lineal) ---------- */
 const ICONOS = {
@@ -1355,7 +1355,7 @@ function nombreNominatim(d){
 }
 async function buscarPhoton(texto, limite){
   const c = map.getCenter();
-  const r = await fetch(`https://photon.komoot.io/api/?limit=${limite||6}&lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}&q=${encodeURIComponent(conZona(texto))}`);
+  const r = await fetch(`https://photon.komoot.io/api/?limit=${limite||6}&lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}&q=${encodeURIComponent(conZona(texto))}`, {referrerPolicy:'no-referrer'});   // Photon bloquea (403) los pedidos que dicen venir de *.pages.dev
   if(!r.ok) throw new Error('photon');
   const j = await r.json();
   return (j.features||[]).map(f=>{ const n = nombrePhoton(f.properties||{}); return {lat:f.geometry.coordinates[1], lng:f.geometry.coordinates[0], titulo:n.titulo, sub:n.sub, exacto: !!(f.properties||{}).housenumber}; });
