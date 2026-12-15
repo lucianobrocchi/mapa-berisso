@@ -549,7 +549,7 @@ body.navegando #top, body.navegando #fabs, body.navegando #sheet{opacity:0!impor
    fotos en IndexedDB, el resto en localStorage.
    ============================================================ */
 'use strict';
-const VERSION = '4.4';
+const VERSION = '4.5';
 
 /* ---------- Íconos (trazos propios, estilo lineal) ---------- */
 const ICONOS = {
@@ -1348,6 +1348,11 @@ const LOCALIDADES = {'berisso':'Berisso','ensenada':'Ensenada','punta lara':'Pun
   'angel etcheverry':'Ángel Etcheverry','etcheverry':'Ángel Etcheverry','tolosa':'Tolosa','ringuelet':'Ringuelet','villa elvira':'Villa Elvira',
   'gorina':'Joaquín Gorina','jose hernandez':'José Hernández','san carlos':'San Carlos','altos de san lorenzo':'Altos de San Lorenzo','villa montoro':'Villa Montoro'};
 const _alias = Object.keys(LOCALIDADES).sort((a,b)=> b.length - a.length);
+const LOC_CENTRO = {'Berisso':[-34.8689,-57.8829],'Ensenada':[-34.8575,-57.9077],'Punta Lara':[-34.8207,-57.9675],'La Plata':[-34.9207,-57.9538],
+  'Arturo Seguí':[-34.886,-58.1282],'Abasto':[-34.9855,-58.0875],'El Peligro':[-34.9449,-58.1712],'City Bell':[-34.867,-58.0475],'Manuel B. Gonnet':[-34.8852,-58.0238],
+  'Villa Elisa':[-34.8511,-58.0873],'Los Hornos':[-34.9544,-57.9657],'Melchor Romero':[-34.9523,-58.0509],'Lisandro Olmos':[-34.9953,-58.0461],
+  'Ángel Etcheverry':[-35.0227,-58.078],'Tolosa':[-34.8984,-57.9714],'Ringuelet':[-34.8835,-57.9932],'Villa Elvira':[-34.9296,-57.9189],'Joaquín Gorina':[-34.9046,-58.0443],
+  'José Hernández':[-34.9051,-58.0173],'San Carlos':[-34.9294,-58.0001],'Altos de San Lorenzo':[-34.9501,-57.9439],'Villa Montoro':[-34.9434,-57.8984]};
 const sinTildes = t => [...t].map(c=> c.normalize('NFD')[0]).join('').toLowerCase();   // mismo largo que el original
 function detectarLocalidad(t){
   const n = sinTildes(t);
@@ -1361,10 +1366,16 @@ function detectarLocalidad(t){
   }
   return null;
 }
+function locTrasComa(t){
+  const partes = t.split(',').map(x=> x.trim()).filter(Boolean);
+  if(partes.length < 2) return null;
+  const l = partes.slice(1).find(p=> /[a-záéíóúñ]/i.test(p) && !/\d/.test(p) && !/^((provincia de |pcia\.? (de )?)?(buenos aires|bs\.? ?as\.?)|argentina)$/i.test(p));
+  return l ? {loc: l, resto: partes[0]} : null;
+}
 function conZona(t){
   const d = detectarLocalidad(t);
   if(d) return (d.resto ? d.resto + ', ' : '') + d.loc + ', Buenos Aires';
-  const z = zona(); if(!z) return t;
+  const z = zona(); if(!z || t.includes(',')) return t;
   const ciudad = z.split(',')[0].trim().toLowerCase();
   return t.toLowerCase().includes(ciudad) ? t : t + ', ' + z;
 }
@@ -1417,7 +1428,7 @@ async function buscarNominatim(texto, limite, regional){
 /* Esquinas: "12 y 166", "Montevideo esq. 12", "7 & 150" */
 const _reEntre = /(^|\s)(e\/|entre\s)/i;
 function esEsquina(t){
-  const d = detectarLocalidad(t);
+  const d = detectarLocalidad(t) || locTrasComa(t);
   if(_reEntre.test((d ? d.resto : t).split(',')[0])) return null;
   const m = /^\s*(?:calle\s+|av(?:enida)?\.?\s+)?(.+?)\s+(?:y|e|esq\.?|esquina|&)\s+(?:calle\s+|av(?:enida)?\.?\s+)?(.+?)\s*$/i.exec((d ? d.resto : t).split(',')[0]);
   if(!m) return null;
@@ -1426,7 +1437,7 @@ function esEsquina(t){
 }
 /* Entre calles: "410 e/ 141 y 142", "Montevideo 1234 entre 12 y 13", "calle 7 n° 850 e/ 45 y 46" */
 function esEntre(t){
-  const d = detectarLocalidad(t);
+  const d = detectarLocalidad(t) || locTrasComa(t);
   const base = (d ? d.resto : t).split(',')[0];
   const m = /^\s*(.+?)\s+(?:e\/|entre\s)\s*(?:calles?\s+)?(.+?)\s+y\s+(?:calle\s+)?(.+?)\s*$/i.exec(base);
   if(!m) return null;
@@ -1439,31 +1450,72 @@ function esEntre(t){
    - calles rectas (la mayoría en Berisso/La Plata): se ajusta una recta a cada una y se cruzan (error típico 5-20 m);
    - calles curvas: se prolongan los tramos más cercanos entre sí. */
 const _memTrazos = new Map();
-async function trazosCalle(calle, loc, regional, vigente){
-  // Devuelve [{loc, c:[[lng,lat],...]}]; "regional" busca la calle en todas las localidades cercanas al mapa
-  let nombre = calle.trim().replace(/^diag\.?\s+/i, 'Diagonal ').replace(/^av(da)?\.?\s+/i, 'Avenida ');
-  if(/^\d+\s*(bis)?$/i.test(nombre)){
-    const c = await trazosCalle('Calle ' + nombre, loc, regional, vigente);
-    return c.length ? c : trazosCalle('Avenida ' + nombre, loc, regional, vigente);
-  }
-  const cc = map.getCenter(), clave = [nombre.toLowerCase(), loc || '', regional ? cc.lat.toFixed(1) + cc.lng.toFixed(1) : zona()].join('|');
+// "ruta 36", "RP 36", "ruta provincial 36" → número de ruta (en el mapa: "Ruta Provincial 36 Ministro Numa Tapia", "Autovía 2", ref "RP2"…)
+const numRuta = t=>{ const m = /^(?:ruta|rp|rn|r\.\s?[pn]\.?|autovia|autopista)\s*(?:provincial|nacional|prov\.?|nac\.?|pcial\.?)?\s*(?:n[°º]?\.?\s*)?(\d{1,3})\b/.exec(sinTildes(t || '').trim()); return m ? m[1] : null; };
+function nombreParaBuscar(calle){
+  const n = calle.trim().replace(/\s+/g, ' ').replace(/(\d)\s*bis\b/i, '$1 bis').replace(/^(calle|avenida|avda\.?|av\.?)\s+(?=\d)/i, '');
+  const r = numRuta(n); if(r) return 'Ruta ' + r;
+  return n.replace(/^diag\.?\s+/i, 'Diagonal ').replace(/^av(da)?\.?\s+/i, 'Avenida ').replace(/^calle\s+/i, '');
+}
+async function pedirTrazos(v, caja, vigente){
+  const clave = v.toLowerCase() + '|' + [caja.o, caja.n, caja.e, caja.s].map(x=> x.toFixed(3)).join(',');
   if(_memTrazos.has(clave)) return _memTrazos.get(clave);
   if(vigente && !vigente()) throw new Error('vieja');
   const espera = 1100 - (Date.now() - _ultNominatim); if(espera > 0) await new Promise(r=>setTimeout(r, espera));
   _ultNominatim = Date.now();
-  const g = cajaRegional();
-  const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&polygon_geojson=1&addressdetails=1&limit=40&accept-language=es&q='
-    + encodeURIComponent(regional ? nombre : loc ? nombre + ', ' + loc + ', Buenos Aires' : conZona(nombre))
-    + (regional ? '&bounded=1&viewbox=' + [g.o, g.n, g.e, g.s].map(v=>v.toFixed(4)).join(',') : ''));
+  // dedupe=0: todos los tramos de la calle (si no, Nominatim devuelve uno solo y la calle queda "cortada")
+  const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&polygon_geojson=1&addressdetails=1&namedetails=1&dedupe=0&layer=address&limit=40&accept-language=es&bounded=1'
+    + '&viewbox=' + [caja.o, caja.n, caja.e, caja.s].map(x=> x.toFixed(4)).join(',') + '&q=' + encodeURIComponent(v));
   if(!r.ok) throw new Error('nominatim');
-  const lineas = [];
-  (await r.json()).forEach(d=>{ const geo = d.geojson; if(!geo) return;
-    const a = d.address || {}, l = a.town || a.village || a.city || a.hamlet || a.suburb || '';
-    if(geo.type === 'LineString') lineas.push({loc:l, c:geo.coordinates});
-    if(geo.type === 'MultiLineString') geo.coordinates.forEach(c=> lineas.push({loc:l, c})); });
+  const crudo = await r.json();
+  const res = crudo.filter(d=> d.geojson).map(d=> ({d, nombres: [d.name, ...Object.values(d.namedetails || {})].filter(Boolean)}));
+  res.total = crudo.length;
   if(vigente && !vigente()) throw new Error('vieja');
-  _memTrazos.set(clave, lineas);
-  return lineas;
+  _memTrazos.set(clave, res);
+  return res;
+}
+async function trazosCalle(calle, caja, vigente){
+  // Devuelve [{loc, nombre, c:[[lng,lat],...]}] con los tramos de esa calle dentro de la caja
+  const nombre = nombreParaBuscar(calle);
+  const num = /^(\d+)( bis)?$/i.exec(nombre), ruta = numRuta(nombre);
+  let grupos = [[nombre]];
+  if(num){   // las calles numeradas figuran como "Calle 520" o "Avenida 520" (a veces las dos)
+    const v = ['Calle ' + nombre, 'Avenida ' + nombre];
+    grupos = num[1].length >= 3 ? [[nombre], v] : [v];     // con 3 cifras, buscar sólo el número trae las dos de una vez
+  } else if(ruta) grupos = [['Ruta ' + ruta], ['Autovía ' + ruta], ['Ruta Provincial ' + ruta], ['Ruta Nacional ' + ruta]];
+  else { const sin = nombre.replace(/^(avenida|boulevard|bv\.?|camino|pasaje)\s+/i, ''); if(sin !== nombre && sin.length > 2) grupos.push([sin]); }
+  let lleno = false;
+  for(const g of grupos){
+    const lineas = [], vistos = new Set();
+    for(const v of g){ const res = await pedirTrazos(v, caja, vigente); if(res.total >= 40) lleno = true;
+      for(const {d, nombres} of res){
+      // si no encuentra la calle, Nominatim devuelve otras parecidas: sólo sirven las que se llaman como la buscada
+      if(vistos.has(d.osm_type + d.osm_id) || !nombres.some(n=> mismaCalle(n, nombre))) continue;
+      vistos.add(d.osm_type + d.osm_id);
+      const a = d.address || {}, l = a.town || a.village || a.city || a.hamlet || a.suburb || '', geo = d.geojson;
+      if(geo.type === 'LineString') lineas.push({loc:l, nombre:d.name || '', c:geo.coordinates});
+      if(geo.type === 'MultiLineString') geo.coordinates.forEach(c=> lineas.push({loc:l, nombre:d.name || '', c}));
+    } }
+    if(lineas.length){ lineas.lleno = lleno; return lineas; }
+  }
+  return [];
+}
+// Centro de una localidad: de la lista, o se pregunta una vez y se recuerda
+async function centroDe(loc){
+  if(!loc) return null;
+  if(LOC_CENTRO[loc]) return LOC_CENTRO[loc];
+  let memo = {}; try{ memo = JSON.parse(lsGet('centros_loc', '{}')) || {}; }catch(e){}
+  if(memo[loc]) return memo[loc];
+  try{
+    const espera = 1100 - (Date.now() - _ultNominatim); if(espera > 0) await new Promise(r=>setTimeout(r, espera));
+    _ultNominatim = Date.now();
+    const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=3&countrycodes=ar&accept-language=es&q=' + encodeURIComponent(loc + (/buenos aires/i.test(loc) ? '' : ', Buenos Aires')));
+    if(!r.ok) return null;
+    const d = (await r.json()).find(x=> x.category === 'boundary' || x.category === 'place');
+    if(!d) return null;
+    memo[loc] = [+(+d.lat).toFixed(4), +(+d.lon).toFixed(4)]; lsSet('centros_loc', JSON.stringify(memo));
+    return memo[loc];
+  }catch(e){ return null; }
 }
 function rectaAjustada(lineas, k){
   let pts = []; lineas.forEach(l=> pts = pts.concat(l));
@@ -1561,8 +1613,9 @@ function cruceCalles(A, B){ const c = candidatosCruce(A, B)[0]; return c ? {lat:
 
 /* Afinar la esquina con el servidor de rutas: dice qué calles pasan cerca de un punto y dónde.
    Se arranca del punto calculado y se va "deslizando" hasta quedar sobre las dos calles a la vez. */
-const normCalle = t=> sinTildes(t || '').replace(/^(calle|avenida|avda\.?|av\.?|diagonal|diag\.?|boulevard|bv\.?|pasaje|camino)\s+/, '').replace(/\s+/g, ' ').trim();
+const normCalle = t=> sinTildes(t || '').replace(/^(calle|avenida|avda\.?|av\.?|diagonal|diag\.?|boulevard|bv\.?|pasaje|camino)\s+/, '').replace(/(\d)\s*bis\b/, '$1 bis').replace(/\s+/g, ' ').trim();
 function mismaCalle(osm, buscada){
+  const rb = numRuta(buscada); if(rb) return numRuta(osm) === rb;
   const a = normCalle(osm), b = normCalle(buscada);
   if(!a || !b) return false;
   if(/^\d/.test(b)) return a === b;
@@ -1574,12 +1627,12 @@ async function callesCerca(p){
   const j = await r.json();
   return (j.waypoints || []).map(w=> ({nombre:w.name, lat:w.location[1], lng:w.location[0], d:w.distance}));
 }
-async function afinarEsquina(p, nombreA, nombreB){
+async function afinarEsquina(p, esA, esB){
   let q = {lat:p.lat, lng:p.lng}, mejor = null;
   for(let i = 0; i < 4; i++){
     const w = await callesCerca(q);
-    const a = w.filter(x=> mismaCalle(x.nombre, nombreA)).sort((x,y)=> x.d - y.d)[0];
-    const b = w.filter(x=> mismaCalle(x.nombre, nombreB)).sort((x,y)=> x.d - y.d)[0];
+    const a = w.filter(x=> esA(x.nombre)).sort((x,y)=> x.d - y.d)[0];
+    const b = w.filter(x=> esB(x.nombre)).sort((x,y)=> x.d - y.d)[0];
     if(!a || !b) return mejor;
     const error = a.d + b.d;
     if(!mejor || error < mejor.error) mejor = {lat:q.lat, lng:q.lng, error, lejos: Math.max(a.d, b.d)};
@@ -1588,13 +1641,13 @@ async function afinarEsquina(p, nombreA, nombreB){
   }
   return mejor;
 }
-async function esquinaDe(A, B, nombreA, nombreB){
+async function esquinaDe(A, B, esA, esB){
   const cands = candidatosCruce(A, B);
   if(!cands.length) return null;
   let mejor = null;
   try{
     for(const c of cands){
-      const f = await afinarEsquina(c, nombreA, nombreB);
+      const f = await afinarEsquina(c, esA, esB);
       if(f && (!mejor || f.error < mejor.error)) mejor = f;
       if(mejor && mejor.error < 15) break;
     }
@@ -1602,25 +1655,68 @@ async function esquinaDe(A, B, nombreA, nombreB){
   if(mejor && mejor.lejos <= 40) return {lat:mejor.lat, lng:mejor.lng, exacto: mejor.lejos <= 15};
   return {lat:cands[0].lat, lng:cands[0].lng, exacto: false};
 }
-// Dónde cruza calles[0] con cada una de las otras, en la misma localidad.
-// Primero en la localidad escrita (o la ciudad guardada); si no aparece, en cada localidad cercana.
+// ¿Algún punto del tramo "c" está a menos de "max" metros de la calle A?
+function tramoCerca(c, A, max){
+  const k = Math.cos(c[0][1] * Math.PI / 180), paso = Math.max(1, Math.floor(c.length / 12));
+  for(let i = 0; i < c.length; i += paso) if(distACalle({lat:c[i][1], lng:c[i][0]}, A, k) <= max) return true;
+  return distACalle({lat:c[c.length-1][1], lng:c[c.length-1][0]}, A, k) <= max;
+}
+const distM = (a, b)=> Math.hypot((a[0]-b[0])*111000, (a[1]-b[1])*111000*Math.cos(a[0]*Math.PI/180));
+// Dónde cruza calles[0] con cada una de las otras.
 async function crucesDe(calles, loc, vigente){
-  const probar = async regional=>{
+  const probar = async (caja, ref, cerca)=>{
     const T = [];
-    for(const c of calles) T.push(await trazosCalle(c, loc, regional, vigente));
-    const locs = regional ? [...new Set(T[0].map(x=>x.loc))].filter(l=> T.slice(1).some(t=> t.some(y=> y.loc === l))) : [null];
+    for(const c of calles){ const t = await trazosCalle(c, caja, vigente); if(!t.length) return []; T.push(t); }
+    // reconocer cada calle por los nombres que tiene en el mapa (ej. "Ruta 2" = "Autovía Juan Manuel Fangio")
+    const es = T.map((t, i)=>{ const nombres = new Set(t.map(x=> x.nombre).filter(Boolean)); return n=> !!n && (nombres.has(n) || mismaCalle(n, calles[i])); });
+    const grupos = new Map();      // la primera calle, separada por localidad
+    T[0].forEach(x=>{ const l = x.loc || ''; if(!grupos.has(l)) grupos.set(l, []); grupos.get(l).push(x.c); });
     const out = [];
-    for(const l of locs){
-      const sel = t=> (l === null ? t : t.filter(x=> x.loc === l)).map(x=> x.c);
+    for(const [l, A] of grupos){
       const ps = [];
-      for(let i = 1; i < T.length; i++) ps.push(await esquinaDe(sel(T[0]), sel(T[i]), calles[0], calles[i]));
-      if(ps.some(Boolean)) out.push({loc: l === null ? (loc || zona().split(',')[0]) : l, ps});
+      for(let i = 1; i < T.length; i++){
+        const B = T[i].map(x=> x.c).filter(c=> tramoCerca(c, A, 2500));    // sólo los tramos de la otra calle que pasan cerca
+        ps.push(B.length ? await esquinaDe(A, B, es[0], es[i]) : null);
+      }
+      const p = ps.find(Boolean);
+      if(p && !out.some(o=> { const q = o.ps.find(Boolean); return distM([q.lat, q.lng], [p.lat, p.lng]) < 150; }))
+        out.push({loc: l || loc || zona().split(',')[0], ps});
     }
+    if(out.length || cerca || !T.some(t=> t.lleno)) return out;
+    // Alguna calle aparece en muchos lugares (ej. la 152 está en Berisso, La Plata y Arturo Seguí) y la búsqueda se llenó:
+    // se mira de cerca alrededor de la calle menos común, localidad por localidad
+    const cajaDeTramos = L=>{ const z = {o:180, e:-180, n:-90, s:90};
+      L.forEach(x=> x.c.forEach(([lng, lat])=>{ z.o = Math.min(z.o, lng); z.e = Math.max(z.e, lng); z.s = Math.min(z.s, lat); z.n = Math.max(z.n, lat); }));
+      return {o:z.o-0.012, e:z.e+0.012, n:z.n+0.012, s:z.s-0.012}; };
+    const locsDe = t=> new Set(t.map(x=> x.loc || ''));
+    const enMedio = c=> distM([(c.n+c.s)/2, (c.o+c.e)/2], ref);
+    // 1) localidades donde aparecen todas las calles; 2) las localidades de la calle menos común
+    const comunes = [...locsDe(T[0])].filter(l=> T.slice(1).every(t=> locsDe(t).has(l)));
+    const rara = [...T].sort((a, b)=> (a.lleno - b.lleno) || (a.length - b.length))[0];
+    const cajas = comunes.map(l=> cajaDeTramos(T.flatMap(t=> t.filter(x=> (x.loc || '') === l)))).sort((a, b)=> enMedio(a) - enMedio(b))
+      .concat([...locsDe(rara)].filter(l=> !comunes.includes(l)).map(l=> cajaDeTramos(rara.filter(x=> (x.loc || '') === l))).sort((a, b)=> enMedio(a) - enMedio(b)))
+      .slice(0, 4);
+    for(const cj of cajas){ const r = await probar(cj, ref, true); if(r.length) return r; }
     return out;
   };
-  const r = await probar(false);
-  if(r.length || loc) return r;
-  return (await probar(true)).slice(0, 6);
+  const cajaDe = (p, dLat, dLng)=> ({o:p[1]-dLng, n:p[0]+dLat, e:p[1]+dLng, s:p[0]-dLat});
+  const punto = x=>{ const p = x.ps.find(Boolean); return [p.lat, p.lng]; };
+  const pasos = [];     // [caja, centro para ordenar, distancia máxima]
+  const cl = await centroDe(loc);
+  if(cl) pasos.push([cajaDe(cl, 0.055, 0.07), cl, 9000], [cajaDe(cl, 0.11, 0.14), cl, 16000]);
+  else {
+    const m = map.getCenter(), cm = [m.lat, m.lng];
+    pasos.push([cajaDe(cm, 0.055, 0.07), cm]);
+    const cz = await centroDe((zona().split(',')[0] || '').trim());
+    if(cz && distM(cz, cm) > 6000) pasos.push([cajaDe(cz, 0.055, 0.07), cz]);
+    pasos.push([cajaRegional(), cm]);
+  }
+  for(const [caja, ref, max] of pasos){
+    let r = (await probar(caja, ref)).sort((x,y)=> distM(punto(x), ref) - distM(punto(y), ref));
+    if(max) r = r.filter(x=> distM(punto(x), ref) < max);
+    if(r.length) return r.slice(0, 6);
+  }
+  return [];
 }
 async function buscarEsquina(a, b, loc, vigente){
   return (await crucesDe([a, b], loc, vigente)).filter(x=> x.ps[0]).map(x=>
@@ -1642,6 +1738,12 @@ async function buscarEntre(e, vigente){
 }
 // Esquina o entre calles, lo que corresponda al texto
 function esCruce(t){ return esEntre(t) || esEsquina(t); }
+// Si no aparece la esquina y no se escribió la localidad, sugerir escribirla
+function avisoSinEsquina(t){
+  const x = esCruce(t), conLoc = x && (Array.isArray(x) ? x[2] : x.loc);
+  return conLoc ? 'No encontré esa esquina en el mapa. Revisá los números o marcala tocando el mapa.'
+    : 'No encontré esa esquina. Probá agregando la localidad, por ejemplo «' + escapar(t.split(',')[0]) + ' El Peligro».';
+}
 async function buscarCruce(t, vigente){
   const e = esEntre(t); if(e) return buscarEntre(e, vigente);
   const q = esEsquina(t); if(q) return buscarEsquina(q[0], q[1], q[2], vigente);
@@ -1664,11 +1766,12 @@ function mostrarResultados(lista, aviso, sugerencias, cargando){
     return;
   }
   if(!lista.length){
-    cajaRes.innerHTML = `<div class="res-vacio">${aviso || 'No encontré esa dirección.'}<br>Probá con calle y número, o marcala tocando el mapa.</div>
+    cajaRes.innerHTML = `<div class="res-vacio">${aviso || 'No encontré esa dirección.<br>Probá con calle y número, o marcala tocando el mapa.'}</div>
       <button class="res" style="width:100%;border:0;background:transparent;text-align:left" id="rMarcar"><span class="ico-c">${ic('pinplus')}</span><span><b>Marcar en el mapa</b><small>Tocá el lugar exacto</small></span></button>`;
     $('#rMarcar').onclick = ()=>{ const t = q.value.trim(); cerrarResultados(); activarModoMapa(modoBusqueda, t); };
   }else{
-    cajaRes.innerHTML = lista.map((r,i)=>`<div class="res" data-r="${i}" role="button"><span class="ico-c">${ic(r.esquina?'target':'pin')}</span>
+    cajaRes.innerHTML = (aviso ? `<div class="res-vacio" style="padding:12px 16px">${aviso}<br>Otros resultados:</div>` : '')
+      + lista.map((r,i)=>`<div class="res" data-r="${i}" role="button"><span class="ico-c">${ic(r.esquina?'target':'pin')}</span>
       <span style="min-width:0"><b>${escapar(r.titulo)}</b><small>${escapar(r.sub)}${r.exacto?'':' · aproximado'}</small></span></div>`).join('');
     cajaRes.querySelectorAll('[data-r]').forEach(el=> el.onclick = ()=> elegirResultado(lista[+el.dataset.r]));
   }
@@ -1770,7 +1873,7 @@ q.addEventListener('input', ()=>{
       const vigente = ()=> id === _idBusq && q.value.trim() === t;
       try{
         const res = await buscarCruce(t, vigente);
-        if(vigente()) mostrarResultados(res, null, true, res.length ? null : 'No encontré esa esquina todavía. Tocá «Buscar» para probar de otra forma.');
+        if(vigente()) mostrarResultados(res, null, true, res.length ? null : avisoSinEsquina(t));
       }catch(e){ if(vigente()) mostrarResultados([], null, true, null); }
     }, 900);
     return;
@@ -1795,8 +1898,8 @@ async function buscarAhora(){
   const esq = esCruce(t);
   cajaRes.innerHTML = `<div class="res-vacio">${esq ? 'Buscando la esquina… (puede tardar unos segundos)' : 'Buscando…'}</div>`; cajaRes.classList.add('ver');
   try{
-    let res = [];
-    if(esq){ try{ res = await buscarCruce(t); }catch(e){ res = []; } }
+    let res = [], sinEsquina = false;
+    if(esq){ try{ res = await buscarCruce(t); }catch(e){ res = []; } sinEsquina = !res.length; }
     if(!res.length){
       const [a, b] = await Promise.allSettled([buscarNominatim(t, 5), buscarPhoton(t, 5)]);
       let todos = [...(a.value||[]), ...(b.value||[])];
@@ -1808,7 +1911,7 @@ async function buscarAhora(){
       res = todos.filter(r=>{ const k = r.lat.toFixed(4)+','+r.lng.toFixed(4); if(vistos.has(k)) return false; vistos.add(k); return true; })
                  .sort((x,y)=> (y.exacto - x.exacto)).slice(0, 7);
     }
-    if(id === _idBusq) mostrarResultados(res, esq ? 'No encontré esa esquina.' : null);
+    if(id === _idBusq) mostrarResultados(res, sinEsquina ? avisoSinEsquina(t) : null);
   }catch(e){
     if(id === _idBusq){ cajaRes.innerHTML = `<div class="res-vacio">No se pudo buscar. ¿Hay internet?</div>`; }
   }
