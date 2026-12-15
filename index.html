@@ -573,7 +573,7 @@ body.navegando #top, body.navegando #fabs, body.navegando #sheet{opacity:0!impor
    fotos en IndexedDB, el resto en localStorage.
    ============================================================ */
 'use strict';
-const VERSION = '4.8';
+const VERSION = '4.9';
 
 /* ---------- Íconos (trazos propios, estilo lineal) ---------- */
 const ICONOS = {
@@ -1855,7 +1855,32 @@ async function direccionGeoref(t){
     .slice(0, 3).map(x=> ({lat:x.ubicacion.lat, lng:x.ubicacion.lon, titulo: lindo(x.calle.nombre) + ' ' + x.altura.valor,
       sub: [lugarDe(x.ubicacion.lat, x.ubicacion.lon, d && d.loc, x.departamento && x.departamento.nombre), 'datos oficiales'].filter(Boolean).join(' · '), exacto:false, loc:lugarDe(x.ubicacion.lat, x.ubicacion.lon, d && d.loc, x.departamento && x.departamento.nombre)}));
 }
+/* Esquinas aprendidas: cuando marcás vos una esquina (con el link de Google Maps o tocando el mapa),
+   la app la recuerda EN ESTE TELÉFONO y la próxima vez la encuentra al instante, aunque el mapa la tenga mal o no la tenga.
+   No sale del teléfono. Si la volvés a marcar en otro lugar, se reemplaza. */
+const _claveCalle = c=>{ const n = nombreParaBuscar(String(c || '')), r = numRuta(n); return r ? 'ruta ' + r : normCalle(n); };
+function claveEsquina(a, b){ const x = _claveCalle(a), y = _claveCalle(b); return x && y && x !== y ? [x, y].sort().join(' y ') : ''; }
+function esquinasAprendidas(){ try{ const l = JSON.parse(lsGet('esquinas_aprendidas', '[]')); return Array.isArray(l) ? l : []; }catch(e){ return []; } }
+function aprenderEsquina(dir, lat, lng){
+  const e = esEsquina(dir || ''); if(!e || !isFinite(lat) || !isFinite(lng)) return false;
+  const k = claveEsquina(e[0], e[1]); if(!k) return false;
+  const lista = esquinasAprendidas().filter(x=> !(x.k === k && distM([x.lat, x.lng], [lat, lng]) < 3000));
+  lista.unshift({k, a:e[0], b:e[1], lat:+(+lat).toFixed(6), lng:+(+lng).toFixed(6), loc: e[2] || lugarDe(lat, lng) || '', t: Date.now()});
+  lsSet('esquinas_aprendidas', JSON.stringify(lista.slice(0, 500)));
+  return true;
+}
+async function esquinaAprendida(a, b, loc){
+  const k = claveEsquina(a, b); if(!k) return null;
+  const lista = esquinasAprendidas().filter(x=> x.k === k); if(!lista.length) return null;
+  const ref = await refBusqueda(loc), max = loc ? 8000 : 25000;
+  const m = lista.map(x=> ({x, d: distM([x.lat, x.lng], ref)})).filter(o=> o.d <= max).sort((p, q)=> p.d - q.d)[0];
+  if(!m) return null;
+  return {lat:m.x.lat, lng:m.x.lng, titulo:`${a} y ${b}`, sub:'Esquina que ya marcaste' + (m.x.loc ? ' · ' + m.x.loc : ''), exacto:true, esquina:true, loc:m.x.loc || '', aprendida:true};
+}
 async function buscarEsquina(a, b, loc, vigente){
+  // Primero, si esta esquina ya la marcaste vos: es la que vale
+  const ap = await esquinaAprendida(a, b, loc).catch(()=> null);
+  if(ap) return [ap];
   // El mapa libre y los datos oficiales se consultan a la vez. Los oficiales contestan en menos de un segundo;
   // si ya tienen la esquina, al mapa libre se lo espera unos segundos más y no todo lo que tarda en las zonas rurales.
   let abandonada = false; const vig = ()=> !abandonada && (!vigente || vigente());
@@ -2098,7 +2123,7 @@ function elegirResultado(r){
   }
   if(modoBusqueda === 'reubicar'){
     const st = stops.find(x=> x.id === _reubicarId); volverModoAgregar();
-    if(st) reubicarParada(st, r.lat, r.lng, nombre);
+    if(st) reubicarParada(st, r.lat, r.lng, nombre, !!r.coords);   // con un link de Google o coordenadas, la app aprende la esquina
     return;
   }
   if(r.coords){ map.setView([r.lat, r.lng], Math.max(map.getZoom(), 17)); nuevaCedulaEnPunto(r.lat, r.lng, r.nombre || undefined, r.nombre ? 'Lugar de Google Maps' : undefined); return; }
@@ -2120,6 +2145,7 @@ function abrirNuevaCedula(r, nombre, via){
       const ok = ()=>{
         const dir = $('#ncDir').value.trim() || nombre || 'Domicilio marcado';
         const st = agregarParada(dir, r.lat, r.lng, via, true);
+        if(via === 'google' || via === 'mapa') aprenderEsquina(dir, r.lat, r.lng);
         st.destinatario = $('#ncDest').value.trim(); st.expediente = $('#ncExp').value.trim();
         guardar(); cerrarHoja(); redibujar(); vib(10);
         registrar('domicilio', {via});
@@ -2144,9 +2170,10 @@ async function nuevaCedulaEnPunto(lat, lng, pre, titulo){
   campo.placeholder = 'Escribí la dirección o una referencia';
   if(dir && !campo.value.trim()){ campo.value = dir; $('#ncSub').textContent = 'Punto marcado · ' + dir; }
 }
-function reubicarParada(st, lat, lng, nombre){
+function reubicarParada(st, lat, lng, nombre, aMano){
   const antes = {lat:st.lat, lng:st.lng, dir:st.dir};
   st.lat = lat; st.lng = lng; claveRuta = '';
+  if(aMano) aprenderEsquina(st.dir, lat, lng);
   guardar(); redibujar(); map.setView([lat, lng], Math.max(map.getZoom(), 17));
   toast('Ubicación cambiada', {accion:'Deshacer', fn:()=>{ Object.assign(st, antes); claveRuta = ''; guardar(); redibujar(); }});
 }
@@ -2249,7 +2276,7 @@ map.on('click', async e=>{
   const modo = modoMapa, pre = nombrePendiente; desactivarModoMapa();
   if(modo === 'reubicar'){
     const st = stops.find(x=> x.id === _reubicarId); volverModoAgregar(); q.value = ''; $('#btnLimpiarQ').hidden = true;
-    if(st) reubicarParada(st, e.latlng.lat, e.latlng.lng);
+    if(st) reubicarParada(st, e.latlng.lat, e.latlng.lng, null, true);
     return;
   }
   if(modo === 'salida'){
