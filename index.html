@@ -131,6 +131,12 @@ html[data-theme="dark"] .leaflet-control-attribution a{color:#ccc!important}
 .fab:active{transform:scale(.92)}
 .fab.on{background:var(--brand);color:#fff}
 .fab.gps-busca .ic{animation:girar 1.2s linear infinite}
+.fab-zoom{width:50px;border-radius:17px;background:var(--surface);box-shadow:var(--shadow-2);display:flex;flex-direction:column;overflow:hidden;transition:opacity .2s}
+.fab-zoom button{height:48px;border:0;background:transparent;color:var(--ink);display:flex;align-items:center;justify-content:center;touch-action:manipulation}
+.fab-zoom button:active{background:var(--surface-2)}
+.fab-zoom button:disabled{opacity:.3}
+.fab-zoom i{display:block;height:1px;margin:0 11px;background:var(--line)}
+.fab-zoom.oculto{opacity:0;pointer-events:none}
 @keyframes girar{to{transform:rotate(360deg)}}
 
 /* ---------- Hoja inferior arrastrable ---------- */
@@ -156,6 +162,16 @@ html[data-theme="dark"] .leaflet-control-attribution a{color:#ccc!important}
 .anillo .txt small{font-size:9px;font-weight:600;color:var(--ink-3);margin-top:2px}
 
 .acciones{display:flex;gap:8px;margin:12px 0 4px}
+/* La próxima, para marcarla notificada de un toque */
+.proxima{display:flex;align-items:center;gap:8px;margin:8px 0 4px;padding:6px 6px 6px 8px;border-radius:14px;background:var(--surface-2)}
+.proxima[hidden]{display:none}
+.proxima .t{flex:1;min-width:0;display:flex;align-items:center;gap:9px;border:0;background:none;padding:0;color:inherit;text-align:left}
+.proxima .num{flex:none;min-width:26px;height:26px;padding:0 6px;border-radius:13px;background:var(--brand);color:#fff;font-weight:800;font-size:13px;display:flex;align-items:center;justify-content:center}
+.proxima .txt{min-width:0;display:flex;flex-direction:column;line-height:1.2}
+.proxima .txt small{font-size:11px;color:var(--ink-3);font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+.proxima .txt b{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.proxima .ok{flex:none;border:0;border-radius:11px;padding:10px 12px;background:var(--ok);color:#fff;font-weight:700;font-size:13.5px;display:flex;gap:6px;align-items:center;touch-action:manipulation}
+.proxima .ok:active{transform:scale(.95)}
 .btn{border:0;border-radius:15px;height:48px;padding:0 16px;display:flex;align-items:center;justify-content:center;gap:8px;
   font-weight:700;font-size:15px;background:var(--surface-2);color:var(--ink);transition:transform .12s,filter .15s}
 .btn:active{transform:scale(.97)}
@@ -396,6 +412,10 @@ body.navegando #top, body.navegando #fabs, body.navegando #sheet{opacity:0!impor
 
 <!-- Botones del mapa -->
 <div id="fabs">
+  <div class="fab-zoom" id="zoomBtns" role="group" aria-label="Zoom del mapa">
+    <button id="btnZoomMas" aria-label="Acercar el mapa"><svg class="ic" data-i="plus"></svg></button><i></i>
+    <button id="btnZoomMenos" aria-label="Alejar el mapa"><svg class="ic" data-i="minus"></svg></button>
+  </div>
   <button class="fab" id="btnCapas" aria-label="Estilo del mapa"><svg class="ic" data-i="layers"></svg></button>
   <button class="fab" id="btnTocar" aria-label="Agregar tocando el mapa"><svg class="ic" data-i="pinplus"></svg></button>
   <button class="fab" id="btnUbic" aria-label="Mi ubicación"><svg class="ic" data-i="locate"></svg></button>
@@ -420,6 +440,10 @@ body.navegando #top, body.navegando #fabs, body.navegando #sheet{opacity:0!impor
     <div class="acciones">
       <button class="btn pri flex" id="btnProxima"><svg class="ic" data-i="nav"></svg><span>Ir a la próxima</span></button>
       <button class="btn flex" id="btnOrdenar"><svg class="ic" data-i="sparkles"></svg><span>Optimizar</span></button>
+    </div>
+    <div class="proxima" id="proxima" hidden>
+      <button class="t" id="proxVer" aria-label="Ver la próxima"><span class="num" id="proxNum">1</span><span class="txt"><small>Próxima</small><b id="proxDir"></b></span></button>
+      <button class="ok" id="btnProxOk" aria-label="Marcar la próxima como notificada"><svg class="ic sm" data-i="check"></svg>Notificada</button>
     </div>
   </div>
   <div class="sheet-body" id="sheetBody">
@@ -549,7 +573,7 @@ body.navegando #top, body.navegando #fabs, body.navegando #sheet{opacity:0!impor
    fotos en IndexedDB, el resto en localStorage.
    ============================================================ */
 'use strict';
-const VERSION = '4.5';
+const VERSION = '4.6';
 
 /* ---------- Íconos (trazos propios, estilo lineal) ---------- */
 const ICONOS = {
@@ -593,6 +617,7 @@ const ICONOS = {
   refresh:'<path d="M20 12a8 8 0 1 1-2.4-5.7L20 8.6"/><path d="M20 4v4.6h-4.6"/>',
   folder:'<path d="M3.5 6.5A1.5 1.5 0 0 1 5 5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 19.5H5A1.5 1.5 0 0 1 3.5 18z"/>',
   plus:'<path d="M12 5v14M5 12h14"/>',
+  minus:'<path d="M5 12h14"/>',
   target:'<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="currentColor"/>',
   globe:'<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.6 5.2 3.6 8.5s-1.2 6.1-3.6 8.5c-2.4-2.4-3.6-5.2-3.6-8.5S9.6 5.9 12 3.5z"/>',
   bolt:'<path d="M13 3 5 13.5h6L10.5 21 19 10h-6L13 3z"/>',
@@ -837,6 +862,11 @@ function acomodarFabs(y){
   f.style.bottom = (escritorio ? 24 : visible + 14) + 'px';
   f.style.opacity = (!escritorio && snap === 'full') ? '0' : '1';
   f.style.pointerEvents = (!escritorio && snap === 'full') ? 'none' : 'auto';
+  // Los botones de zoom van arriba de todo: si no entran sin tapar el buscador (celular chico con el recorrido abierto), se ocultan
+  const z = $('#zoomBtns');
+  if(z){ const tope = $('#top .buscador').getBoundingClientRect().bottom + 10;
+    const arriba = window.innerHeight - parseFloat(f.style.bottom) - f.offsetHeight;
+    z.classList.toggle('oculto', !escritorio && arriba < tope); }
 }
 function abrirPanel(abrir){ irSnap(abrir ? 'half' : 'peek'); }
 (function(){
@@ -1053,6 +1083,11 @@ function pintarResumen(){
   $('#anilloTxt').textContent = pct + '%';
   $('#btnProxima').disabled = !stops.some(esPendiente);
   $('#btnOrdenar').disabled = stops.filter(esPendiente).length < 2;
+  // La próxima del recorrido, con su botón para marcarla notificada
+  const p = stops.find(esPendiente), fila = $('#proxima'), antes = fila.hidden;
+  fila.hidden = !p;
+  if(p){ $('#proxNum').textContent = stops.indexOf(p) + 1; $('#proxDir').textContent = p.dir.split(',')[0] + (p.destinatario ? ' · ' + p.destinatario : ''); }
+  if(antes !== fila.hidden && typeof irSnap === 'function' && snap === 'peek') irSnap('peek');      // la hoja cambia de alto
 }
 function redibujar(){
   pintarMapa(); pintarLista(); pintarResumen(); pintarSalida();
@@ -1432,7 +1467,7 @@ function esEsquina(t){
   if(_reEntre.test((d ? d.resto : t).split(',')[0])) return null;
   const m = /^\s*(?:calle\s+|av(?:enida)?\.?\s+)?(.+?)\s+(?:y|e|esq\.?|esquina|&)\s+(?:calle\s+|av(?:enida)?\.?\s+)?(.+?)\s*$/i.exec((d ? d.resto : t).split(',')[0]);
   if(!m) return null;
-  if(/\d{3,}\s*$/.test(m[1]) && !/^\d+$/.test(m[1].trim())) return null;   // "Montevideo 1234 y ..." no es esquina
+  if(/\d{3,}\s*$/.test(m[1]) && !/^\d+$/.test(m[1].trim()) && !/^(diagonal|diag\.?|ruta|rp|rn|autov[ií]a|calle|avenida|av\.?)\s*\d+$/i.test(m[1].trim())) return null;   // "Montevideo 1234 y ..." no es esquina ("diagonal 210 y ..." sí)
   return [m[1].trim(), m[2].trim(), d ? d.loc : null];
 }
 /* Entre calles: "410 e/ 141 y 142", "Montevideo 1234 entre 12 y 13", "calle 7 n° 850 e/ 45 y 46" */
@@ -1496,6 +1531,17 @@ async function trazosCalle(calle, caja, vigente){
       if(geo.type === 'LineString') lineas.push({loc:l, nombre:d.name || '', c:geo.coordinates});
       if(geo.type === 'MultiLineString') geo.coordinates.forEach(c=> lineas.push({loc:l, nombre:d.name || '', c}));
     } }
+    if(lineas.length && ruta){
+      // Una ruta suele tener tramos con otro nombre y sin el número ("Autovía Juan Manuel Fangio" = Ruta 2): traerlos también
+      for(const otro of [...new Set(lineas.map(x=> x.nombre))].filter(n=> n && !numRuta(n)).slice(0, 2))
+        for(const {d} of await pedirTrazos(otro, caja, vigente)){
+          if(vistos.has(d.osm_type + d.osm_id) || d.name !== otro) continue;
+          vistos.add(d.osm_type + d.osm_id);
+          const a = d.address || {}, l = a.town || a.village || a.city || a.hamlet || a.suburb || '', geo = d.geojson;
+          if(geo.type === 'LineString') lineas.push({loc:l, nombre:d.name, c:geo.coordinates});
+          if(geo.type === 'MultiLineString') geo.coordinates.forEach(c=> lineas.push({loc:l, nombre:d.name, c}));
+        }
+    }
     if(lineas.length){ lineas.lleno = lleno; return lineas; }
   }
   return [];
@@ -1621,8 +1667,8 @@ function mismaCalle(osm, buscada){
   if(/^\d/.test(b)) return a === b;
   return a === b || a.includes(b) || b.includes(a);
 }
-async function callesCerca(p){
-  const r = await fetch(`https://routing.openstreetmap.de/routed-car/nearest/v1/driving/${p.lng.toFixed(6)},${p.lat.toFixed(6)}?number=12`);
+async function callesCerca(p, n){
+  const r = await fetch(`https://routing.openstreetmap.de/routed-car/nearest/v1/driving/${p.lng.toFixed(6)},${p.lat.toFixed(6)}?number=${n || 12}`);
   if(!r.ok) throw new Error('nearest');
   const j = await r.json();
   return (j.waypoints || []).map(w=> ({nombre:w.name, lat:w.location[1], lng:w.location[0], d:w.distance}));
@@ -1663,7 +1709,7 @@ function tramoCerca(c, A, max){
 }
 const distM = (a, b)=> Math.hypot((a[0]-b[0])*111000, (a[1]-b[1])*111000*Math.cos(a[0]*Math.PI/180));
 // Dónde cruza calles[0] con cada una de las otras.
-async function crucesDe(calles, loc, vigente){
+async function crucesDe(calles, loc, vigente, amplia){
   const probar = async (caja, ref, cerca)=>{
     const T = [];
     for(const c of calles){ const t = await trazosCalle(c, caja, vigente); if(!t.length) return []; T.push(t); }
@@ -1711,7 +1757,7 @@ async function crucesDe(calles, loc, vigente){
     if(cz && distM(cz, cm) > 6000) pasos.push([cajaDe(cz, 0.055, 0.07), cz]);
     pasos.push([cajaRegional(), cm]);
   }
-  for(const [caja, ref, max] of pasos){
+  for(const [caja, ref, max] of (amplia ? pasos.slice(-1) : pasos)){
     let r = (await probar(caja, ref)).sort((x,y)=> distM(punto(x), ref) - distM(punto(y), ref));
     if(max) r = r.filter(x=> distM(punto(x), ref) < max);
     if(r.length) return r.slice(0, 6);
@@ -1719,8 +1765,52 @@ async function crucesDe(calles, loc, vigente){
   return [];
 }
 async function buscarEsquina(a, b, loc, vigente){
-  return (await crucesDe([a, b], loc, vigente)).filter(x=> x.ps[0]).map(x=>
+  const r = (await crucesDe([a, b], loc, vigente)).filter(x=> x.ps[0]).map(x=>
     ({lat:x.ps[0].lat, lng:x.ps[0].lng, titulo:`${a} y ${b}`, sub:'Esquina' + (x.loc ? ' · ' + x.loc : ''), exacto:x.ps[0].exacto, esquina:true}));
+  if(r.length) return r;
+  const e = await estimarEsquina(a, b, loc, vigente);
+  return e ? [e] : [];
+}
+/* Cuando el mapa no tiene la esquina (pasa mucho en las zonas rurales de La Plata: faltan calles o no llegan hasta la ruta),
+   se estima dónde queda y se avisa que es aproximada:
+   1) una calle numerada que falta queda entre sus vecinas: la 233 entre la 232 y la 234 (o entre la 231 y la 235);
+   2) una calle que en el mapa se corta antes de llegar a la ruta se prolonga en línea recta hasta la ruta. */
+async function estimarEsquina(a, b, loc, vigente){
+  const titulo = `${a} y ${b}`, limite = Date.now() + 20000;      // no más de 20 segundos estimando
+  const sigue = ()=> Date.now() < limite && (!vigente || vigente());
+  for(const [fija, falta] of [[a, b], [b, a]]){
+    const m = /^(?:calle\s+)?(\d{1,3})$/i.exec(falta.trim()); if(!m) continue;
+    const N = +m[1];
+    for(const d of [1, 2]){
+      if(N - d < 1 || !sigue()) continue;
+      const r1 = await crucesDe([fija, String(N - d)], loc, vigente, true); if(!r1.length) continue;
+      const r2 = await crucesDe([fija, String(N + d)], loc, vigente, true); if(!r2.length) continue;
+      let mejor = null;
+      for(const x of r1) for(const y of r2){ const p = x.ps[0], q = y.ps[0]; if(!p || !q) continue;
+        const dd = distM([p.lat, p.lng], [q.lat, q.lng]); if(dd >= 40 && dd <= 600 * d && (!mejor || dd < mejor.dd)) mejor = {dd, p, q, loc:x.loc}; }
+      if(mejor) return {lat:(mejor.p.lat + mejor.q.lat)/2, lng:(mejor.p.lng + mejor.q.lng)/2, titulo,
+        sub:`Esquina estimada: entre ${N-d} y ${N+d}` + (mejor.loc ? ' · ' + mejor.loc : ''), exacto:false, esquina:true};
+    }
+  }
+  const rA = numRuta(nombreParaBuscar(a)), rB = numRuta(nombreParaBuscar(b));
+  if((rA || rB) && sigue()){
+    const [ruta, calle] = rA ? [a, b] : [b, a];
+    const cl = await centroDe(loc), m = map.getCenter();
+    const caja = cl ? {o:cl[1]-0.14, n:cl[0]+0.11, e:cl[1]+0.14, s:cl[0]-0.11} : cajaRegional(), ref = cl || [m.lat, m.lng];
+    const TR = await trazosCalle(ruta, caja, vigente), TC = await trazosCalle(calle, caja, vigente);
+    if(TR.length && TC.length){
+      const grupos = new Map(); TC.forEach(x=>{ const l = x.loc || ''; if(!grupos.has(l)) grupos.set(l, []); grupos.get(l).push(x.c); });
+      let mejor = null;
+      for(const [l, G] of grupos){
+        const k = Math.cos(G[0][0][1] * Math.PI / 180), rec = rectaAjustada(G, k);
+        if(!rec || rec.desvioM > 150) continue;                        // sólo calles rectas
+        const p = cruceRectaTrazado(rec, TR.map(x=> x.c), G);
+        if(p && p.dc <= 2500 && (!mejor || p.dc + distM([p.lat, p.lng], ref)/10 < mejor.nota)) mejor = {...p, loc:l, nota: p.dc + distM([p.lat, p.lng], ref)/10};
+      }
+      if(mejor) return {lat:mejor.lat, lng:mejor.lng, titulo, sub:'Esquina estimada: en el mapa la ' + calle + ' no llega a la ruta' + (mejor.loc ? ' · ' + mejor.loc : ''), exacto:false, esquina:true};
+    }
+  }
+  return null;
 }
 async function buscarEntre(e, vigente){
   const titulo = `${e.calle}${e.num ? ' ' + e.num : ''} e/ ${e.c1} y ${e.c2}`;
@@ -1739,9 +1829,22 @@ async function buscarEntre(e, vigente){
 // Esquina o entre calles, lo que corresponda al texto
 function esCruce(t){ return esEntre(t) || esEsquina(t); }
 // Si no aparece la esquina y no se escribió la localidad, sugerir escribirla
+/* Coordenadas pegadas: de Google Maps (mantener apretado el lugar y copiar los números), un link largo de Google Maps o grados ° ' " */
+function coordsDeTexto(t){
+  const ok = (lat, lng)=> Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && (lat || lng) ? {lat, lng} : null;
+  for(const p of [/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/, /[?&](?:q|query|destination|ll)=(-?\d{1,2}\.\d+)(?:,|%2C)\s*(-?\d{1,3}\.\d+)/i,
+                  /@(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/, /^\s*\(?(-?\d{1,2}\.\d{3,})\s*[,;\s]\s*(-?\d{1,3}\.\d{3,})\)?\s*$/]){
+    const m = p.exec(t); if(m){ const r = ok(+m[1], +m[2]); if(r) return r; }
+  }
+  const g = /(\d{1,2})\s*°\s*(\d{1,2})\s*['′]\s*([\d.,]+)\s*["″]?\s*([NS])[\s,]+(\d{1,3})\s*°\s*(\d{1,2})\s*['′]\s*([\d.,]+)\s*["″]?\s*([EWO])/i.exec(t);
+  if(g){ const v = (d, m, x)=> +d + m/60 + parseFloat(x.replace(',', '.'))/3600;
+    return ok(v(g[1], g[2], g[3]) * (/s/i.test(g[4]) ? -1 : 1), v(g[5], g[6], g[7]) * (/[wo]/i.test(g[8]) ? -1 : 1)); }
+  return null;
+}
+function resultadoCoords(c){ return {lat:c.lat, lng:c.lng, titulo:'Lugar de las coordenadas', sub:c.lat.toFixed(5) + ', ' + c.lng.toFixed(5), exacto:true, coords:true}; }
 function avisoSinEsquina(t){
   const x = esCruce(t), conLoc = x && (Array.isArray(x) ? x[2] : x.loc);
-  return conLoc ? 'No encontré esa esquina en el mapa. Revisá los números o marcala tocando el mapa.'
+  return conLoc ? 'No encontré esa esquina en el mapa. Revisá los números o marcala tocando el mapa. También podés pegar acá las coordenadas de Google Maps.'
     : 'No encontré esa esquina. Probá agregando la localidad, por ejemplo «' + escapar(t.split(',')[0]) + ' El Peligro».';
 }
 async function buscarCruce(t, vigente){
@@ -1755,18 +1858,18 @@ function mostrarResultados(lista, aviso, sugerencias, cargando){
   lista = lista.filter(r=>{ const k = (r.titulo + '|' + r.sub).toLowerCase(); if(vistos.has(k)) return false; vistos.add(k); return true; });
   if(sugerencias){
     const t = q.value.trim();
-    cajaRes.innerHTML = `<div class="res" id="rBuscarTodo" role="button"><span class="ico-c">${ic('search')}</span>
-      <span style="min-width:0"><b>Buscar “${escapar(t)}”</b><small>${esEntre(t) ? 'Entre calles' : esEsquina(t) ? 'Esquina' : 'Búsqueda completa, con número'}</small></span></div>`
+    cajaRes.innerHTML = (coordsDeTexto(t) ? '' : `<div class="res" id="rBuscarTodo" role="button"><span class="ico-c">${ic('search')}</span>
+      <span style="min-width:0"><b>Buscar “${escapar(t)}”</b><small>${esEntre(t) ? 'Entre calles' : esEsquina(t) ? 'Esquina' : 'Búsqueda completa, con número'}</small></span></div>`)
       + (cargando ? `<div class="res-vacio" style="padding:12px 16px">${cargando}</div>` : '')
       + lista.map((r,i)=>`<div class="res" data-r="${i}" role="button"><span class="ico-c">${ic(r.esquina?'target':'pin')}</span>
       <span style="min-width:0"><b>${escapar(r.titulo)}</b><small>${escapar(r.sub)}${r.exacto?'':(r.esquina?' · aproximado':' · sin número')}</small></span></div>`).join('');
-    $('#rBuscarTodo').onclick = buscarAhora;
+    if($('#rBuscarTodo')) $('#rBuscarTodo').onclick = buscarAhora;
     cajaRes.querySelectorAll('[data-r]').forEach(el=> el.onclick = ()=> elegirResultado(lista[+el.dataset.r]));
     cajaRes.classList.add('ver');
     return;
   }
   if(!lista.length){
-    cajaRes.innerHTML = `<div class="res-vacio">${aviso || 'No encontré esa dirección.<br>Probá con calle y número, o marcala tocando el mapa.'}</div>
+    cajaRes.innerHTML = `<div class="res-vacio">${aviso || 'No encontré esa dirección.<br>Probá con calle y número, o marcala tocando el mapa.<br>También podés pegar acá las coordenadas de Google Maps (mantené apretado el lugar y copiá los números).'}</div>
       <button class="res" style="width:100%;border:0;background:transparent;text-align:left" id="rMarcar"><span class="ico-c">${ic('pinplus')}</span><span><b>Marcar en el mapa</b><small>Tocá el lugar exacto</small></span></button>`;
     $('#rMarcar').onclick = ()=>{ const t = q.value.trim(); cerrarResultados(); activarModoMapa(modoBusqueda, t); };
   }else{
@@ -1791,6 +1894,50 @@ function direccionCedula(r, escrito){
   d = d.trim(); d = d.charAt(0).toUpperCase() + d.slice(1);
   return loc && !sinTildes(d).includes(sinTildes(loc)) ? d + ', ' + loc : d;
 }
+/* Dirección de un punto del mapa: calle más cercana, entre qué calles (o en qué esquina) y localidad.
+   Ej: "Calle 12 e/ 166 y 167, Berisso". Usa el servidor de rutas (calles cercanas) y Nominatim (localidad y altura si la hay). */
+async function direccionDePunto(lat, lng){
+  const reversa = (async ()=>{
+    const espera = 1100 - (Date.now() - _ultNominatim); if(espera > 0) await new Promise(r=>setTimeout(r, espera));
+    _ultNominatim = Date.now();
+    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&accept-language=es&lat=${lat.toFixed(6)}&lon=${lng.toFixed(6)}`);
+    if(!r.ok) throw new Error('nominatim'); const j = await r.json(); return {...(j.address || {}), _lat:+j.lat, _lng:+j.lon};
+  })();
+  const [rv, cc] = await Promise.allSettled([reversa, callesCerca({lat, lng}, 20)]);
+  const a = rv.value || {}, w = (cc.value || []).filter(x=> x.nombre);
+  const loc = a.town || a.village || a.city || a.hamlet || a.suburb || '';
+  const k = Math.cos(lat * Math.PI / 180), M = 111000;
+  const calleA = w.length && w[0].d <= 60 ? w[0] : null;          // vienen ordenadas por distancia
+  let calle = calleA ? calleA.nombre : (a.road || '');
+  if(!calle) return null;
+  if(numRuta(calle)) calle = 'Ruta ' + numRuta(calle);           // "Ruta Provincial 36 Ministro Numa Tapia" → "Ruta 36"
+  const corto = n=> numRuta(n) ? 'Ruta ' + numRuta(n) : n.replace(/^(calle|avenida)\s+(?=\d)/i, '').replace(/^avenida\s+/i, 'Av. ');
+  // la altura sólo si el lugar con número está justo donde se tocó (si no, podría ser de otra casa)
+  const cercaNum = a.house_number && a._lat && Math.hypot((a._lat-lat)*M, (a._lng-lng)*M*k) <= 20;
+  let num = cercaNum && a.road && mismaCalle(a.road, calle) ? ' ' + a.house_number : '', entre = '';
+  if(calleA){
+    // dirección de la calle: otro tramo de la misma calle cerca
+    const otro = w.find(x=> x.nombre === calleA.nombre && Math.hypot((x.lat-calleA.lat)*M, (x.lng-calleA.lng)*M*k) > 8);
+    const ux = otro ? (otro.lng-calleA.lng)*M*k : 0, uy = otro ? (otro.lat-calleA.lat)*M : 0, L = Math.hypot(ux, uy) || 1;
+    let ade = null, atr = null;
+    for(const x of w){
+      if(mismaCalle(x.nombre, calleA.nombre) || mismaCalle(calleA.nombre, x.nombre)) continue;
+      const vx = (x.lng-calleA.lng)*M*k, vy = (x.lat-calleA.lat)*M, dist = Math.hypot(vx, vy);
+      if(dist <= 15){ entre = ' esq. ' + corto(x.nombre); break; }    // está en la esquina
+      if(!otro) continue;
+      const largo = (vx*ux + vy*uy) / L, costado = Math.abs(vx*uy - vy*ux) / L;
+      if(costado > 25 || Math.abs(largo) > 300) continue;           // las calles que cruzan quedan sobre la línea de la calle
+      if(largo > 0 && (!ade || largo < ade.l)) ade = {l:largo, n:x.nombre};
+      if(largo < 0 && (!atr || -largo < atr.l)) atr = {l:-largo, n:x.nombre};
+    }
+    if(!entre && ade && atr && ade.n !== atr.n){
+      let [c1, c2] = [corto(atr.n), corto(ade.n)];
+      if(/^\d+$/.test(c1) && /^\d+$/.test(c2) && +c1 > +c2) [c1, c2] = [c2, c1];      // de menor a mayor: "e/ 435 y 436"
+      entre = ' e/ ' + c1 + ' y ' + c2;
+    }
+  }
+  return calle + num + entre + (loc ? ', ' + loc : '');
+}
 function quitarPinPrevio(){ if(_pinPrevio){ map.removeLayer(_pinPrevio); _pinPrevio = null; } }
 function mostrarPinPrevio(lat, lng){
   quitarPinPrevio();
@@ -1813,13 +1960,15 @@ function elegirResultado(r){
     if(st) reubicarParada(st, r.lat, r.lng, nombre);
     return;
   }
+  if(r.coords){ map.setView([r.lat, r.lng], Math.max(map.getZoom(), 17)); nuevaCedulaEnPunto(r.lat, r.lng); return; }
   abrirNuevaCedula(r, nombre);
 }
-function abrirNuevaCedula(r, nombre){
+function abrirNuevaCedula(r, nombre, via){
+  via = via || 'buscador'; const token = {}; _ncToken = token;
   mostrarPinPrevio(r.lat, r.lng);
   const aviso = r.exacto ? '' : `<p class="desc" style="margin:-4px 4px 12px;color:var(--warn,#b26a00)">⚠️ Ubicación aproximada: revisá el punto en el mapa. Si no es ahí, tocá «Marcar en el mapa».</p>`;
   abrirHoja(`<h4>Nueva cédula</h4>
-    <p class="desc" style="display:flex;gap:6px;align-items:center">${ic(r.esquina?'target':'pin','sm')}<span>${escapar(r.titulo)}${r.sub ? ' · ' + escapar(r.sub) : ''}</span></p>${aviso}
+    <p class="desc" style="display:flex;gap:6px;align-items:center">${ic(r.esquina?'target':'pin','sm')}<span id="ncSub">${escapar(r.titulo)}${r.sub ? ' · ' + escapar(r.sub) : ''}</span></p>${aviso}
     <div class="campo"><label>Dirección de la cédula</label><input id="ncDir" value="${escapar(nombre)}" autocomplete="off" enterkeyhint="next"></div>
     <div class="campo"><label>Destinatario (opcional)</label><input id="ncDest" placeholder="Nombre y apellido" autocomplete="off" enterkeyhint="next"></div>
     <div class="campo"><label>Expediente / N° de cédula (opcional)</label><input id="ncExp" placeholder="Ej: 12345/2026" autocomplete="off" enterkeyhint="done"></div>
@@ -1828,11 +1977,11 @@ function abrirNuevaCedula(r, nombre){
       <button class="btn pri flex" id="ncOk">${ic('plus')}Agregar</button></div>`, ()=>{
       _alCerrarHoja = quitarPinPrevio;
       const ok = ()=>{
-        const dir = $('#ncDir').value.trim() || nombre;
-        const st = agregarParada(dir, r.lat, r.lng, 'buscador', true);
+        const dir = $('#ncDir').value.trim() || nombre || 'Domicilio marcado';
+        const st = agregarParada(dir, r.lat, r.lng, via, true);
         st.destinatario = $('#ncDest').value.trim(); st.expediente = $('#ncExp').value.trim();
         guardar(); cerrarHoja(); redibujar(); vib(10);
-        registrar('domicilio', {via:'buscador'});
+        registrar('domicilio', {via});
         toast(`Agregado como n° ${stops.length}`, {accion:'Abrir', fn:()=> abrirFicha(st.id)});
       };
       $('#ncOk').onclick = ok;
@@ -1841,6 +1990,18 @@ function abrirNuevaCedula(r, nombre){
       $('#ncDest').onkeydown = e=>{ if(e.key === 'Enter'){ e.preventDefault(); $('#ncExp').focus(); } };
       $('#ncExp').onkeydown = e=>{ if(e.key === 'Enter'){ e.preventDefault(); ok(); } };
     });
+  return token;
+}
+let _ncToken = null;
+// Punto marcado en el mapa: abre la cédula y completa sola la dirección de ese lugar
+async function nuevaCedulaEnPunto(lat, lng, pre){
+  const token = abrirNuevaCedula({lat, lng, titulo:'Punto marcado en el mapa', sub:'', exacto:true}, pre || '', 'mapa');
+  if(pre) return;
+  const campo = $('#ncDir'); campo.placeholder = 'Buscando la dirección…';
+  let dir = null; try{ dir = await direccionDePunto(lat, lng); }catch(e){}
+  if(_ncToken !== token || !document.body.contains(campo)) return;     // ya se cerró o se abrió otra
+  campo.placeholder = 'Escribí la dirección o una referencia';
+  if(dir && !campo.value.trim()){ campo.value = dir; $('#ncSub').textContent = 'Punto marcado · ' + dir; }
 }
 function reubicarParada(st, lat, lng, nombre){
   const antes = {lat:st.lat, lng:st.lng, dir:st.dir};
@@ -1862,6 +2023,7 @@ q.addEventListener('input', ()=>{
   const t = q.value.trim(); $('#btnLimpiarQ').hidden = !t;
   clearTimeout(_tSug);
   if(t.length < 3){ cerrarResultados(); return; }
+  const co = coordsDeTexto(t); if(co){ ++_idBusq; mostrarResultados([resultadoCoords(co)], null, true); return; }
   const cruce = esCruce(t);
   if(cruce){
     // Las esquinas tardan más (hay que traer el trazado de cada calle): se buscan cuando dejás de escribir
@@ -1895,6 +2057,7 @@ async function buscarAhora(){
   const t = q.value.trim();
   if(t.length < 3){ toast('Escribí la calle y el número'); return; }
   clearTimeout(_tSug); const id = ++_idBusq;
+  const co = coordsDeTexto(t); if(co){ mostrarResultados([resultadoCoords(co)]); return; }
   const esq = esCruce(t);
   cajaRes.innerHTML = `<div class="res-vacio">${esq ? 'Buscando la esquina… (puede tardar unos segundos)' : 'Buscando…'}</div>`; cajaRes.classList.add('ver');
   try{
@@ -1943,8 +2106,7 @@ map.on('click', async e=>{
     if(n !== null) setOrigen({lat:e.latlng.lat, lng:e.latlng.lng, dir:n.trim() || 'Punto de salida'});
     return;
   }
-  const n = await pedirTexto('Nuevo domicilio', 'Escribí la dirección o una referencia.', pre, {si:'Agregar', ph:'Ej: casa de rejas verdes'});
-  if(n !== null) agregarParada(n.trim() || 'Domicilio marcado', e.latlng.lat, e.latlng.lng, 'mapa');
+  nuevaCedulaEnPunto(e.latlng.lat, e.latlng.lng, pre);
 });
 function agregarParada(dir, lat, lng, via, silencioso){
   const s = {id:idNuevo(), dir, lat, lng, estado:'pendiente', nota:'', destinatario:'', expediente:'', volverDesde:'', intentos:[]};
@@ -2166,6 +2328,9 @@ function vecinoMasCercano(origen, lista){
   return res;
 }
 $('#btnProxima').onclick = ()=>{ const p = stops.find(esPendiente); if(p) navegarA(p.id); else toast('No quedan domicilios pendientes 🎉'); };
+// Marcar la próxima como notificada de un toque (con Deshacer) y ver su ficha tocando la dirección
+$('#btnProxOk').onclick = ()=>{ const p = stops.find(esPendiente); if(p) cambiarEstado(p.id, 'notificada', {deshacer:true, origen:'proxima'}); };
+$('#proxVer').onclick = ()=>{ const p = stops.find(esPendiente); if(p){ abrirFicha(p.id); map.setView([p.lat, p.lng], Math.max(map.getZoom(), 16)); } };
 
 /* ============================================================
    Navegación paso a paso (Valhalla da las indicaciones en español)
@@ -2367,6 +2532,11 @@ function abrirCapas(){
   });
 }
 $('#btnCapas').onclick = abrirCapas;
+/* Zoom con botones (más fácil que pellizcar el mapa) */
+$('#btnZoomMas').onclick = ()=> map.zoomIn();
+$('#btnZoomMenos').onclick = ()=> map.zoomOut();
+function estadoZoom(){ const z = map.getZoom(); $('#btnZoomMas').disabled = z >= map.getMaxZoom(); $('#btnZoomMenos').disabled = z <= map.getMinZoom(); }
+map.on('zoomend', estadoZoom); estadoZoom();
 
 /* ============================================================
    Mis recorridos
