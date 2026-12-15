@@ -587,7 +587,7 @@ body.navegando #top, body.navegando #fabs, body.navegando #sheet{opacity:0!impor
    fotos en IndexedDB, el resto en localStorage.
    ============================================================ */
 'use strict';
-const VERSION = '4.10';
+const VERSION = '4.11';
 
 /* ---------- Íconos (trazos propios, estilo lineal) ---------- */
 const ICONOS = {
@@ -1045,6 +1045,7 @@ function htmlItem(s, i){
     const ya = horaActual() >= s.volverDesde;
     tags.push(`<span class="tag ${ya?'o':''}">${ic('clock')}${ya?'Ya podés volver':'Volver desde '+escapar(s.volverDesde)}</span>`);
   }else if(ult){ tags.push(`<span class="tag">${ic('clock')}${fechaCorta(ult.fecha)}</span>`); }
+  if(esPendiente(s)){ const t = typeof textoTramo === 'function' ? textoTramo(s.id) : ''; tags.push(`<span class="tag${t ? '' : ' hidden'}" data-tramo="${s.id}" title="Distancia y tiempo desde el anterior del recorrido">${t}</span>`); }
   if(s.nota) tags.push(`<span class="tag">${ic('note')}Nota</span>`);
   tags.push(`<span class="tag hidden" data-fotos="${s.id}">${ic('camera')}<span></span></span>`);
   return `<div class="item ${s.estado}" data-id="${s.id}">
@@ -1196,6 +1197,7 @@ function cambiarEstado(id, k, opt){
   const antes = {estado:s.estado, n:(s.intentos||[]).length, volver:s.volverDesde};
   s.estado = k; s.intentos = s.intentos || [];
   s.intentos.push({fecha:Date.now(), estado:k});
+  try{ if(k !== 'pendiente') anotarGps(s, s.intentos[s.intentos.length - 1]); }catch(e){}
   if(k !== 'ausente') s.volverDesde = '';
   guardar(); claveRuta = ''; redibujar();
   vib(k === 'notificada' ? [12, 40, 12] : 18);
@@ -1321,8 +1323,8 @@ function pintarHistorial(){
   const s = stopActual(); if(!s) return;
   const h = (s.intentos||[]).slice().reverse();
   $('#fHist').innerHTML = h.length ? h.map(it=>{ const e = ESTADOS[it.estado] || ESTADOS.pendiente;
-      return `<li><span class="pt" style="--c:var(${e.v})"></span><div><b>${e.etq}</b><small>${fechaCorta(it.fecha)}</small></div></li>`; }).join('')
-    : `<li style="color:var(--ink-3);font-size:14px">Todavía no hay visitas. Marcá un resultado arriba y queda registrado con fecha y hora.</li>`;
+      return `<li><span class="pt" style="--c:var(${e.v})"></span><div><b>${e.etq}</b><small>${fechaCorta(it.fecha)}${it.dist != null ? " · " + gpsTxt(it) : ""}</small></div></li>`; }).join('')
+    : `<li style="color:var(--ink-3);font-size:14px">Todavía no hay visitas. Marcá un resultado arriba y queda registrado con fecha, hora y, si el GPS está prendido, dónde estabas.</li>`;
 }
 function cerrarFicha(){ ficha.classList.remove('ver'); detalleActual = null; }
 $('#fichaVolver').onclick = cerrarFicha;
@@ -2401,7 +2403,8 @@ async function pedirUbicacion(){
 }
 btnUbic.onclick = pedirUbicacion;
 function pintarUbic(lat, lng, acc){
-  miPos = [lat, lng];
+  miPos = [lat, lng]; miPosInfo = {lat, lng, prec:acc || 999, t:Date.now()};
+  try{ registrarRastro(lat, lng, acc); }catch(e){}
   if(!capaUbic) capaUbic = L.layerGroup().addTo(map);
   capaUbic.clearLayers();
   L.circle([lat,lng], {radius:Math.min(acc||30, 200), color:colorVar('--brand'), fillColor:colorVar('--brand'), fillOpacity:.1, weight:1}).addTo(capaUbic);
@@ -2697,19 +2700,19 @@ function tramosDe(steps){
 }
 function armarCamino(ruta, puntos){
   borrarCamino();
-  caminoRuta = (ruta.legs || []).map((leg, i)=> ({desde:(puntos[i] || {}).id || null, hasta:(puntos[i + 1] || {}).id || null, m:leg.distance, tramos:tramosDe(leg.steps)}));
+  caminoRuta = (ruta.legs || []).map((leg, i)=> ({desde:(puntos[i] || {}).id || null, hasta:(puntos[i + 1] || {}).id || null, m:leg.distance, s:leg.duration, tramos:tramosDe(leg.steps)}));
   // Para el mapa, una calle que sigue de largo (aunque pase por un domicilio) es un solo tramo
   caminoRuta.forEach(l=> l.tramos.forEach(t=>{
     const u = tramosMapa[tramosMapa.length - 1];
     if(u && u.nombre === t.nombre) u.coords = u.coords.concat(t.coords.slice(1)); else tramosMapa.push({nombre:t.nombre, coords:t.coords.slice()});
   }));
   tramosMapa = tramosMapa.filter(t=> t.nombre && t.coords.length > 1);
-  pintarEtiquetasCalles(); pintarCaminoProxima();
+  pintarEtiquetasCalles(); pintarCaminoProxima(); pintarTramosLista();
   const b = $('#btnCalles'); if(b) b.hidden = !caminoRuta.some(l=> l.tramos.length);
 }
 function borrarCamino(){
   caminoRuta = []; tramosMapa = []; if(capaEtiquetas) capaEtiquetas.clearLayers();
-  pintarCaminoProxima(); const b = $('#btnCalles'); if(b) b.hidden = true;
+  pintarCaminoProxima(); pintarTramosLista(); const b = $('#btnCalles'); if(b) b.hidden = true;
 }
 function capaDeEtiquetas(){
   if(capaEtiquetas) return capaEtiquetas;
@@ -2767,8 +2770,8 @@ function pintarCaminoProxima(){
   const el = $('#proxCamino'); if(!el) return;
   const p = stops.find(esPendiente), leg = p && caminoRuta.find(l=> l.hasta === p.id);
   const nombres = leg ? cadenaCamino(leg) : [], antes = el.hidden;
-  el.hidden = !nombres.length;
-  el.textContent = nombres.length ? 'Por ' + nombres.join(' › ') : '';
+  el.hidden = !leg;
+  el.textContent = leg ? distTxt(leg.m) + ' · ' + tiempoTxt(leg.s) + (nombres.length ? ' · por ' + nombres.join(' › ') : '') : '';
   if(antes !== el.hidden && typeof irSnap === 'function' && snap === 'peek') irSnap('peek');
 }
 function lineasTramos(leg){
@@ -2798,7 +2801,7 @@ function abrirCallesRecorrido(){
   const html = caminoRuta.map((leg, i)=>{
     const a = dom(leg.hasta), d = dom(leg.desde);
     const desde = d ? 'Desde el n° ' + d.num : (o && o.dir !== 'Tu ubicación' ? 'Desde ' + escapar(o.dir) : 'Desde donde estás');
-    return `<div class="tramo-calles"><button class="tc-cab" data-leg="${i}"><span class="num">${a ? a.num : '•'}</span><span class="t"><b>${escapar(a ? a.dir : 'Destino')}</b><small>${desde} · ${distTxt(leg.m)}</small></span>${ic('map', 'sm')}</button>
+    return `<div class="tramo-calles"><button class="tc-cab" data-leg="${i}"><span class="num">${a ? a.num : '•'}</span><span class="t"><b>${escapar(a ? a.dir : 'Destino')}</b><small>${desde} · ${distTxt(leg.m)} · ${tiempoTxt(leg.s)}</small></span>${ic('map', 'sm')}</button>
       <ol>${lineasTramos(leg)}</ol></div>`;
   }).join('');
   abrirHoja(`<h4>Por qué calles ir</h4><p class="desc">${escapar(resumenRuta)}. Tocá un domicilio para ver ese tramo en el mapa.</p>${html}
@@ -2811,6 +2814,68 @@ function abrirCallesRecorrido(){
   });
 }
 $('#btnCalles').onclick = abrirCallesRecorrido;
+
+/* ============================================================
+   Constancia de cada visita y de la jornada (todo queda en el teléfono)
+   - Al marcar Notificada / No estaba: hora y, si hay GPS, dónde estabas y a cuántos metros del domicilio
+   - Km recorridos en el día mientras la app tiene el GPS prendido, y de qué hora a qué hora trabajaste
+   ============================================================ */
+let miPosInfo = null;
+function anotarGps(s, it){
+  const poner = (lat, lng, prec)=>{
+    it.gps = [+lat.toFixed(6), +lng.toFixed(6)]; it.prec = Math.round(prec || 0); it.dist = Math.round(distM([lat, lng], [s.lat, s.lng]));
+    guardar(); if(detalleActual === s.id && typeof pintarHistorial === 'function') pintarHistorial();
+  };
+  if(miPosInfo && Date.now() - miPosInfo.t < 120000 && miPosInfo.prec <= 150){ poner(miPosInfo.lat, miPosInfo.lng, miPosInfo.prec); return; }
+  // Sin el GPS de la app prendido: se pide una sola ubicación, pero sólo si el permiso ya está dado (no aparece ningún cartel)
+  estadoPermiso().then(e=>{
+    if(e !== 'granted') return;
+    navigator.geolocation.getCurrentPosition(p=>{ if(p.coords.accuracy <= 150 && Date.now() - it.fecha < 180000) poner(p.coords.latitude, p.coords.longitude, p.coords.accuracy); },
+      ()=>{}, {enableHighAccuracy:true, timeout:20000, maximumAge:60000});
+  }).catch(()=>{});
+}
+const mTxt = m=> m < 1000 ? m + ' m' : (m / 1000).toFixed(1).replace('.', ',') + ' km';
+function gpsTxt(it){ return it && it.dist != null ? 'a ' + mTxt(it.dist) + ' del domicilio según el GPS' : ''; }
+function tiempoTxt(seg){ const min = Math.max(1, Math.round((seg || 0) / 60)); return min >= 60 ? Math.floor(min / 60) + ' h ' + (min % 60) + ' min' : min + ' min'; }
+const horaTxt = ts=> new Date(ts).toLocaleTimeString('es-AR', {hour:'2-digit', minute:'2-digit', hour12:false});
+// Km del día: se suman los movimientos del GPS (sin contar el temblequeo de cuando estás quieto ni los saltos)
+let _ultRastro = null;
+function kmPorDia(){ try{ return JSON.parse(lsGet('km_dia', '{}')) || {}; }catch(e){ return {}; } }
+function registrarRastro(lat, lng, acc){
+  if(!(acc <= 60)) return;
+  const ahora = Date.now(), dia = claveDia(ahora);
+  if(!_ultRastro){ try{ _ultRastro = JSON.parse(lsGet('rastro_ult', 'null')); }catch(e){} }
+  const u = _ultRastro;
+  if(u && u.dia === dia){
+    const d = distM([u.lat, u.lng], [lat, lng]), horas = (ahora - u.t) / 3600000;
+    if(d < Math.max(30, acc)) return;                                  // quieto: el GPS tiembla unos metros
+    if(horas > 0 && d / 1000 / horas > 150){ _ultRastro = {dia, lat, lng, t:ahora}; lsSet('rastro_ult', JSON.stringify(_ultRastro)); return; }   // salto del GPS
+    const todos = kmPorDia(), x = todos[dia] || {km:0, desde:u.t, hasta:u.t};
+    x.km = Math.round((x.km + d / 1000) * 100) / 100; x.hasta = ahora; todos[dia] = x;
+    Object.keys(todos).sort().slice(0, -40).forEach(k=> delete todos[k]);   // se guardan los últimos 40 días
+    lsSet('km_dia', JSON.stringify(todos));
+  }
+  _ultRastro = {dia, lat, lng, t:ahora}; lsSet('rastro_ult', JSON.stringify(_ultRastro));
+}
+// La jornada de un día: primera y última visita marcada, y los km con GPS
+function jornada(ts, soloStops){
+  const dia = claveDia(ts || Date.now()), visitas = [];
+  (soloStops ? [{stops:soloStops}] : almacen.lista).forEach(r=> r.stops.forEach(s=> (s.intentos || []).forEach(it=>{ if(claveDia(it.fecha) === dia && it.estado !== 'pendiente') visitas.push(it.fecha); })));
+  const km = (kmPorDia()[dia] || {}).km || 0;
+  if(!visitas.length && !km) return null;
+  const desde = visitas.length ? Math.min(...visitas) : null, hasta = visitas.length ? Math.max(...visitas) : null;
+  return {visitas:visitas.length, desde, hasta, km};
+}
+function jornadaTxt(j){
+  if(!j) return '';
+  const p = [];
+  if(j.desde) p.push(j.desde === j.hasta ? 'visita a las ' + horaTxt(j.desde) : 'de ' + horaTxt(j.desde) + ' a ' + horaTxt(j.hasta) + ' (' + tiempoTxt((j.hasta - j.desde) / 1000) + ')');
+  if(j.km >= 0.1) p.push(j.km.toFixed(1).replace('.', ',') + ' km recorridos con el GPS');
+  return p.join(' · ');
+}
+// Cuánto hay hasta cada domicilio pendiente (desde el anterior del recorrido), en la lista
+function textoTramo(id){ const l = typeof caminoRuta !== 'undefined' && caminoRuta.find(x=> x.hasta === id); return l ? ic('nav') + distTxt(l.m) + ' · ' + tiempoTxt(l.s) : ''; }
+function pintarTramosLista(){ document.querySelectorAll('[data-tramo]').forEach(el=>{ const h = textoTramo(el.dataset.tramo); el.innerHTML = h; el.classList.toggle('hidden', !h); }); }
 
 </script>
 <script>
@@ -3063,7 +3128,7 @@ async function generarInforme(){
   for(let i=0;i<stops.length;i++){
     const s = stops[i], e = ESTADOS[s.estado];
     const fotos = await getFotos(s.id);
-    const hist = (s.intentos||[]).map(it=> `${(ESTADOS[it.estado]||{}).etq||it.estado} (${fechaCorta(it.fecha)})`).join(' · ');
+    const hist = (s.intentos||[]).map(it=> `${(ESTADOS[it.estado]||{}).etq||it.estado} (${fechaCorta(it.fecha)}${it.dist != null ? ', ' + gpsTxt(it) : ''})`).join(' · ');
     const meta = [s.destinatario, s.expediente ? 'Exp. ' + s.expediente : ''].filter(Boolean).join(' · ');
     cuerpo += `<div class="dom"><div class="cab"><span class="n" style="background:${col[s.estado]}">${i+1}</span>
       <div><div class="d">${escapar(s.dir)}</div>${meta?`<div class="m">${escapar(meta)}</div>`:''}</div>
@@ -3072,6 +3137,8 @@ async function generarInforme(){
       ${fotos.length?`<div class="fotos">${fotos.map(f=>`<img src="${f.dataURL}">`).join('')}</div>`:''}</div>`;
   }
   const fecha = new Date().toLocaleDateString('es-AR', {weekday:'long', day:'2-digit', month:'long', year:'numeric'});
+  const jor = jornadaTxt(jornada(Date.now(), stops)), kmHoy = (kmPorDia()[claveDia(Date.now())] || {}).km || 0;
+  const jorTxt = jor || (kmHoy >= 0.1 ? kmHoy.toFixed(1).replace('.', ',') + ' km recorridos con el GPS' : '');
   w.document.open(); w.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Informe · ${escapar(recActivo().nombre)}</title><style>
   body{font-family:Inter,-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#151a2d;margin:0;padding:22px;max-width:860px;margin:auto}
@@ -3080,11 +3147,13 @@ async function generarInforme(){
   .dom{border:1px solid #e6e8f0;border-radius:14px;padding:14px;margin-bottom:12px;page-break-inside:avoid}
   .cab{display:flex;align-items:center;gap:10px}.n{min-width:30px;height:30px;border-radius:10px;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px}
   .d{font-weight:800;font-size:16px}.m{color:#666;font-size:13px}.badge{margin-left:auto;color:#fff;border-radius:8px;padding:4px 10px;font-size:12px;font-weight:800;white-space:nowrap}
+  .jor{font-size:14px;margin:-6px 0 14px;color:#333}
   .linea{font-size:14px;margin-top:8px}.fotos{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px}.fotos img{width:140px;height:140px;object-fit:cover;border-radius:10px}
   .imp{position:fixed;top:14px;right:14px;background:#3b5bdb;color:#fff;border:0;border-radius:14px;padding:12px 18px;font-size:15px;font-weight:800;box-shadow:0 6px 18px rgba(0,0,0,.2)}
   @media print{.imp{display:none}body{padding:0}}</style></head><body>
   <button class="imp" onclick="window.print()">Imprimir / Guardar PDF</button>
   <h1>Informe de reparto de cédulas</h1><div class="sub">${escapar(recActivo().nombre)} · ${fecha} · ${stops.length} domicilio(s)</div>
+  ${jorTxt ? `<div class="jor"><b>Jornada de hoy:</b> ${escapar(jorTxt)}</div>` : ''}
   <div class="res"><span>Pendientes: ${c.pendiente}</span><span>Notificadas: ${c.notificada}</span><span>No estaba: ${c.ausente}</span></div>
   ${cuerpo || '<p>No hay domicilios cargados.</p>'}</body></html>`); w.document.close();
 }
@@ -3095,10 +3164,11 @@ async function generarInforme(){
 function exportarCSV(){
   if(!stops.length){ toast('No hay domicilios para exportar'); return; }
   const cel = v=>{ const t = String(v==null?'':v); return /[";\n\r]/.test(t) ? '"' + t.replace(/"/g,'""') + '"' : t; };
-  const filas = [['N°','Dirección','Destinatario','Expediente','Resultado','Última visita','Visitas','Notas','Latitud','Longitud']];
+  const filas = [['N°','Dirección','Destinatario','Expediente','Resultado','Última visita','Visitas','Notas','Latitud','Longitud','GPS al marcar: latitud','GPS al marcar: longitud','Metros al domicilio','Precisión GPS (m)']];
   stops.forEach((s,i)=>{
-    const ult = s.intentos && s.intentos.length ? new Date(s.intentos[s.intentos.length-1].fecha).toLocaleString('es-AR') : '';
-    filas.push([i+1, s.dir, s.destinatario, s.expediente, ESTADOS[s.estado].etq, ult, (s.intentos||[]).length, s.nota, s.lat.toFixed(6), s.lng.toFixed(6)]);
+    const it = s.intentos && s.intentos.length ? s.intentos[s.intentos.length-1] : null, ult = it ? new Date(it.fecha).toLocaleString('es-AR', {hour12:false}) : '';
+    const g = it && it.gps ? [it.gps[0].toFixed(6), it.gps[1].toFixed(6), it.dist, it.prec] : ['', '', '', ''];
+    filas.push([i+1, s.dir, s.destinatario, s.expediente, ESTADOS[s.estado].etq, ult, (s.intentos||[]).length, s.nota, s.lat.toFixed(6), s.lng.toFixed(6), ...g]);
   });
   const csv = '﻿' + filas.map(f=> f.map(cel).join(';')).join('\r\n');
   const a = document.createElement('a');
@@ -3141,12 +3211,17 @@ function abrirActividad(){
       <div class="kpi"><b>${efect}%</b><span>Te atendieron (de cada visita)</span></div>
       <div class="kpi"><b>${racha}</b><span>Días seguidos notificando</span></div>
     </div>
+    <div class="card"><h3>${ic('clock','sm')}Hoy</h3>
+      <div style="font-size:14px;color:var(--ink-2);line-height:1.7">${escapar(jornadaTxt(jornada(Date.now()))) || 'Todavía no marcaste visitas hoy.'}</div>
+      <div style="font-size:12.5px;color:var(--ink-3);margin-top:6px">Los km se cuentan mientras la app está abierta con el GPS prendido. Todo queda en este teléfono.</div>
+    </div>
     <div class="card"><h3>${ic('chart','sm')}Últimos 7 días</h3>
       <div class="barras">${datos.map(x=>{ const t = x.notificada + x.ausente;
         return `<div class="col"><em>${t||''}</em><div class="pila" style="height:${Math.max(4, t*100/max)}%">
           <i style="height:${t?x.notificada*100/t:0}%;background:var(--ok)"></i><i style="height:${t?x.ausente*100/t:0}%;background:var(--aus)"></i></div>
           <small>${x.d.toLocaleDateString('es-AR',{weekday:'short'}).slice(0,2)}</small></div>`; }).join('')}</div>
       <div class="leyenda"><span><i style="background:var(--ok)"></i>Notificadas</span><span><i style="background:var(--aus)"></i>No estaba</span></div>
+      ${(()=>{ const km = kmPorDia(), t = dias.reduce((a, d)=> a + ((km[claveDia(d)] || {}).km || 0), 0); return t >= 0.1 ? `<div style="font-size:13.5px;color:var(--ink-2);margin-top:8px">${t.toFixed(1).replace('.', ',')} km recorridos con el GPS en la semana</div>` : ''; })()}
     </div>
     <div class="card"><h3>${ic('folder','sm')}Guardado en este teléfono</h3>
       <div style="font-size:14px;color:var(--ink-2);line-height:1.7">${almacen.lista.length} recorrido(s) · ${dom} domicilio(s) · ${visitas.length} visita(s) registradas</div>
