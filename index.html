@@ -573,7 +573,7 @@ body.navegando #top, body.navegando #fabs, body.navegando #sheet{opacity:0!impor
    fotos en IndexedDB, el resto en localStorage.
    ============================================================ */
 'use strict';
-const VERSION = '4.6';
+const VERSION = '4.7';
 
 /* ---------- Íconos (trazos propios, estilo lineal) ---------- */
 const ICONOS = {
@@ -797,6 +797,7 @@ function vistaInicial(){
 const _vi = vistaInicial();
 const map = L.map('map', {zoomControl:false, attributionControl:true, tap:true}).setView(_vi.c, _vi.z);
 map.attributionControl.setPrefix(false);
+map.attributionControl.addAttribution('Direcciones: <a href="https://www.argentina.gob.ar/georef" target="_blank" rel="noopener">Servicio Georef</a>');
 map.on('moveend', ()=>{ const c = map.getCenter(); lsSet('vista_mapa', JSON.stringify({lat:c.lat, lng:c.lng, z:map.getZoom()})); });
 
 /* Mapas sin clave: OpenStreetMap (muestra los números de las casas; en modo oscuro se invierte por CSS)
@@ -1764,9 +1765,118 @@ async function crucesDe(calles, loc, vigente, amplia){
   }
   return [];
 }
+/* ============================================================
+   Servicio Georef (argentina.gob.ar/georef): calles oficiales del INDEC.
+   Tiene muchas calles rurales que faltan en el mapa libre (OpenStreetMap), y algunos números que ahí están mal
+   (ej: donde el mapa libre dice 196 y 228, las oficiales son 198 y 229).
+   Gratis y sin cuenta (hasta 40 consultas por minuto por teléfono). Solo se le manda el texto de la dirección.
+   ============================================================ */
+const _memGeoref = new Map();
+function georef(ruta, params){
+  const u = 'https://apis.datos.gob.ar/georef/api/' + ruta + '?' + new URLSearchParams(params);
+  if(_memGeoref.has(u)) return _memGeoref.get(u);
+  const ctl = new AbortController(), t = setTimeout(()=> ctl.abort(), 7000);
+  const pr = fetch(u, {signal:ctl.signal, referrerPolicy:'no-referrer'})
+    .then(r=>{ if(!r.ok) throw new Error('georef ' + r.status); return r.json(); })
+    .finally(()=> clearTimeout(t));
+  _memGeoref.set(u, pr); pr.catch(()=> _memGeoref.delete(u));
+  return pr;
+}
+// Provincia y partido de un punto (para no mezclar la calle 7 de La Plata con la de otro partido)
+async function partidoDe(p){
+  try{
+    const u = ((await georef('ubicacion', {lat:p[0].toFixed(3), lon:p[1].toFixed(3)})).ubicacion) || {};
+    return {prov: u.provincia && u.provincia.id, dep: u.departamento && u.departamento.id, nombre: u.departamento && u.departamento.nombre};
+  }catch(e){ return {}; }
+}
+// "CALLE 7 - BELGRANO" → calle 7 / belgrano · "12 PUNTA ARENAS" (así figuran en Berisso) → 12 / punta arenas
+function nombresGeoref(n){
+  const out = [];
+  for(const p of String(n || '').split(/\s+-\s+/)){
+    out.push(p);
+    const m = /^(\d+)\s+([a-zñ].{2,})$/i.exec(normCalle(p));
+    if(m && !/^bis\b/i.test(m[2])) out.push(m[1], m[2]);
+  }
+  return out;
+}
+const coincideGeoref = (n, buscada)=> nombresGeoref(n).some(v=> mismaCalle(v, buscada));
+const lindo = t=> String(t || '').toLowerCase().replace(/(^|[\s(])([a-zñáéíóú])/g, (x, a, b)=> a + b.toUpperCase());
+function nombreGeoref(calle){ const n = nombreParaBuscar(calle), r = numRuta(n); return r ? 'Ruta ' + r : n; }
+// Nombre de la localidad para mostrar: la más cercana de las conocidas, si no la escrita, si no el partido
+function lugarDe(lat, lng, loc, partido){
+  let mejor = null, dm = 5000;
+  for(const [n, c] of Object.entries(LOC_CENTRO)){ const d = distM([lat, lng], c); if(d < dm){ dm = d; mejor = n; } }
+  return mejor || loc || lindo(partido || '');
+}
+async function refBusqueda(loc){
+  const cl = loc ? await centroDe(loc) : null, m = map.getCenter();
+  return cl || [m.lat, m.lng];
+}
+async function esquinaGeoref(a, b, loc){
+  const ref = await refBusqueda(loc), {prov, dep} = await partidoDe(ref);
+  const pedir = async (na, nb, conDep)=>{
+    const prm = {direccion: na + ' y ' + nb, max: 10};
+    if(prov) prm.provincia = prov; if(conDep && dep) prm.departamento = dep;
+    return ((await georef('direcciones', prm)).direcciones || []).filter(d=>
+      d.ubicacion && d.ubicacion.lat != null && d.calle && d.calle_cruce_1 &&
+      (coincideGeoref(d.calle.nombre, a) && coincideGeoref(d.calle_cruce_1.nombre, b) || coincideGeoref(d.calle.nombre, b) && coincideGeoref(d.calle_cruce_1.nombre, a)) &&
+      distM(ref, [d.ubicacion.lat, d.ubicacion.lon]) <= (loc ? 15000 : 30000));
+  };
+  const na = nombreGeoref(a), nb = nombreGeoref(b), sinDiag = t=> t.replace(/^diagonal\s+/i, '');
+  let l = await pedir(na, nb, true), otraClase = false;
+  if(!l.length && dep) l = await pedir(na, nb, false);                         // puede caer en el partido de al lado
+  if(!l.length && (/^diagonal\s/i.test(na) || /^diagonal\s/i.test(nb))){
+    l = await pedir(sinDiag(na), sinDiag(nb), true); otraClase = l.length > 0;   // "diagonal 210" que en el mapa oficial es la calle 210
+  }
+  const vistos = [];
+  return l.sort((x, y)=> distM(ref, [x.ubicacion.lat, x.ubicacion.lon]) - distM(ref, [y.ubicacion.lat, y.ubicacion.lon]))
+    .filter(d=>{ const p = [d.ubicacion.lat, d.ubicacion.lon]; if(vistos.some(v=> distM(v, p) < 100)) return false; vistos.push(p); return true; })
+    .slice(0, 3).map(d=>{
+      const lat = d.ubicacion.lat, lng = d.ubicacion.lon, lugar = lugarDe(lat, lng, loc, d.departamento && d.departamento.nombre);
+      return {lat, lng, titulo:`${a} y ${b}`, esquina:true, oficial:true, exacto:!otraClase, loc:lugar,
+        sub: (otraClase ? `Esquina de ${lindo(d.calle.nombre)} y ${lindo(d.calle_cruce_1.nombre)} (no encontré la diagonal)` : 'Esquina')
+             + (lugar ? ' · ' + lugar : '') + ' · datos oficiales'};
+    });
+}
+// Calle y número ("492 1500"): último recurso cuando el mapa libre no tiene la dirección
+async function direccionGeoref(t){
+  const d = detectarLocalidad(t) || locTrasComa(t), base = (d ? d.resto : t).split(',')[0].trim();
+  const m = /^(.+?)\s+(?:n[°ºo]?\.?\s*|nro\.?\s*)?(\d{1,5})$/i.exec(base); if(!m) return [];
+  const calle = m[1].replace(/^calle\s+/i, '').trim(), num = m[2];
+  if(!calle) return [];
+  const ref = await refBusqueda(d && d.loc), {prov, dep} = await partidoDe(ref);
+  const prm = {direccion: nombreGeoref(calle) + ' ' + num, max: 10}; if(prov) prm.provincia = prov; if(dep) prm.departamento = dep;
+  const lejos = x=> distM(ref, [x.ubicacion.lat, x.ubicacion.lon]), vistos = [];
+  return ((await georef('direcciones', prm)).direcciones || []).filter(x=>
+      x.ubicacion && x.ubicacion.lat != null && x.calle && coincideGeoref(x.calle.nombre, calle) && x.altura && x.altura.valor &&
+      lejos(x) <= (d ? 10000 : 30000))
+    .sort((x, y)=> lejos(x) - lejos(y))
+    .filter(x=>{ const p = [x.ubicacion.lat, x.ubicacion.lon]; if(vistos.some(v=> distM(v, p) < 300)) return false; vistos.push(p); return true; })
+    .slice(0, 3).map(x=> ({lat:x.ubicacion.lat, lng:x.ubicacion.lon, titulo: lindo(x.calle.nombre) + ' ' + x.altura.valor,
+      sub: [lugarDe(x.ubicacion.lat, x.ubicacion.lon, d && d.loc, x.departamento && x.departamento.nombre), 'datos oficiales'].filter(Boolean).join(' · '), exacto:false, loc:lugarDe(x.ubicacion.lat, x.ubicacion.lon, d && d.loc, x.departamento && x.departamento.nombre)}));
+}
 async function buscarEsquina(a, b, loc, vigente){
-  const r = (await crucesDe([a, b], loc, vigente)).filter(x=> x.ps[0]).map(x=>
-    ({lat:x.ps[0].lat, lng:x.ps[0].lng, titulo:`${a} y ${b}`, sub:'Esquina' + (x.loc ? ' · ' + x.loc : ''), exacto:x.ps[0].exacto, esquina:true}));
+  // El mapa libre y los datos oficiales se consultan a la vez. Los oficiales contestan en menos de un segundo;
+  // si ya tienen la esquina, al mapa libre se lo espera unos segundos más y no todo lo que tarda en las zonas rurales.
+  let abandonada = false; const vig = ()=> !abandonada && (!vigente || vigente());
+  const pg = esquinaGeoref(a, b, loc).catch(()=> []);
+  const po = crucesDe([a, b], loc, vig).then(l=> l.filter(x=> x.ps[0]).map(x=>
+    ({lat:x.ps[0].lat, lng:x.ps[0].lng, titulo:`${a} y ${b}`, sub:'Esquina' + (x.loc ? ' · ' + x.loc : ''), exacto:x.ps[0].exacto, esquina:true})));
+  const g = await pg;
+  let osm;
+  if(g.length){
+    osm = await Promise.race([po.catch(()=> []), new Promise(r=> setTimeout(()=> r(null), 6000))]);
+    if(osm === null){ abandonada = true; osm = []; }
+  }else osm = await po;
+  if(vigente && !vigente()) throw new Error('vieja');
+  // Juntar: si las dos fuentes dan el mismo lugar (a menos de 150 m) queda una sola; si no coinciden, se muestran las dos
+  const oficiales = g.filter(x=>{
+    const o = osm.find(o=> distM([o.lat, o.lng], [x.lat, x.lng]) < 150); if(!o) return true;
+    if(o.exacto) return false;
+    osm.splice(osm.indexOf(o), 1); return true;
+  });
+  if(oficiales.length && osm.some(o=> o.exacto)) osm.forEach(o=> o.sub += ' · según el mapa');
+  const r = [...osm.filter(o=> o.exacto), ...oficiales, ...osm.filter(o=> !o.exacto)];
   if(r.length) return r;
   const e = await estimarEsquina(a, b, loc, vigente);
   return e ? [e] : [];
@@ -1789,7 +1899,7 @@ async function estimarEsquina(a, b, loc, vigente){
       for(const x of r1) for(const y of r2){ const p = x.ps[0], q = y.ps[0]; if(!p || !q) continue;
         const dd = distM([p.lat, p.lng], [q.lat, q.lng]); if(dd >= 40 && dd <= 600 * d && (!mejor || dd < mejor.dd)) mejor = {dd, p, q, loc:x.loc}; }
       if(mejor) return {lat:(mejor.p.lat + mejor.q.lat)/2, lng:(mejor.p.lng + mejor.q.lng)/2, titulo,
-        sub:`Esquina estimada: entre ${N-d} y ${N+d}` + (mejor.loc ? ' · ' + mejor.loc : ''), exacto:false, esquina:true};
+        sub:`Esquina estimada: entre ${N-d} y ${N+d}` + (mejor.loc ? ' · ' + mejor.loc : ''), exacto:false, esquina:true, loc:mejor.loc || ''};
     }
   }
   const rA = numRuta(nombreParaBuscar(a)), rB = numRuta(nombreParaBuscar(b));
@@ -1807,7 +1917,7 @@ async function estimarEsquina(a, b, loc, vigente){
         const p = cruceRectaTrazado(rec, TR.map(x=> x.c), G);
         if(p && p.dc <= 2500 && (!mejor || p.dc + distM([p.lat, p.lng], ref)/10 < mejor.nota)) mejor = {...p, loc:l, nota: p.dc + distM([p.lat, p.lng], ref)/10};
       }
-      if(mejor) return {lat:mejor.lat, lng:mejor.lng, titulo, sub:'Esquina estimada: en el mapa la ' + calle + ' no llega a la ruta' + (mejor.loc ? ' · ' + mejor.loc : ''), exacto:false, esquina:true};
+      if(mejor) return {lat:mejor.lat, lng:mejor.lng, titulo, sub:'Esquina estimada: en el mapa la ' + calle + ' no llega a la ruta' + (mejor.loc ? ' · ' + mejor.loc : ''), exacto:false, esquina:true, loc:mejor.loc || ''};
     }
   }
   return null;
@@ -1815,7 +1925,10 @@ async function estimarEsquina(a, b, loc, vigente){
 async function buscarEntre(e, vigente){
   const titulo = `${e.calle}${e.num ? ' ' + e.num : ''} e/ ${e.c1} y ${e.c2}`;
   const out = [];
-  for(const x of await crucesDe([e.calle, e.c1, e.c2], e.loc, vigente)){
+  const pg = Promise.all([esquinaGeoref(e.calle, e.c1, e.loc).catch(()=> []), esquinaGeoref(e.calle, e.c2, e.loc).catch(()=> [])]);
+  let cr = [];
+  try{ cr = await crucesDe([e.calle, e.c1, e.c2], e.loc, vigente); }catch(err){ if(vigente && !vigente()) throw err; }   // si el mapa libre no contesta, quedan los datos oficiales
+  for(const x of cr){
     const [p1, p2] = x.ps;
     const p = p1 && p2 ? {lat:(p1.lat+p2.lat)/2, lng:(p1.lng+p2.lng)/2, exacto:p1.exacto && p2.exacto} : {...(p1||p2), exacto:false};
     if(p1 && p2){   // el domicilio está sobre la calle principal: apoyar el punto en ella
@@ -1823,6 +1936,14 @@ async function buscarEntre(e, vigente){
         if(w && w.d <= 60){ p.lat = w.lat; p.lng = w.lng; } }catch(err){}
     }
     out.push({lat:p.lat, lng:p.lng, titulo, sub:(p1 && p2 ? 'En esa cuadra' : 'Solo encontré una esquina') + (x.loc ? ' · ' + x.loc : ''), exacto:p.exacto, esquina:true});
+  }
+  if(!out.some(o=> o.exacto)){
+    const [g1, g2] = await pg; let mejor = null;
+    for(const p of g1) for(const q of g2){ const d = distM([p.lat, p.lng], [q.lat, q.lng]); if(d > 15 && d < 800 && (!mejor || d < mejor.d)) mejor = {d, p, q}; }
+    if(mejor){
+      const lat = (mejor.p.lat + mejor.q.lat)/2, lng = (mejor.p.lng + mejor.q.lng)/2, lugar = lugarDe(lat, lng, e.loc);
+      out.unshift({lat, lng, titulo, sub:'En esa cuadra' + (lugar ? ' · ' + lugar : '') + ' · datos oficiales', exacto:true, esquina:true, oficial:true, loc:lugar});
+    }else if(!out.length && (g1[0] || g2[0])) out.push({...(g1[0] || g2[0]), titulo, sub:'Solo encontré una esquina · datos oficiales', exacto:false});
   }
   return out;
 }
@@ -1886,7 +2007,7 @@ let _reubicarId = null, _pinPrevio = null;
 function volverModoAgregar(){ modoBusqueda = 'agregar'; _reubicarId = null; q.placeholder = 'Dirección, esquina o entre calles…'; }
 // La dirección "de la cédula": si el buscador no encontró el número exacto, se respeta lo que se escribió
 function direccionCedula(r, escrito){
-  const loc = (r.sub || '').replace(/^(Esquina|En esa cuadra|Solo encontré una esquina)\s*·\s*/, '').split(',')[0].trim();
+  const loc = r.loc != null ? r.loc : (r.sub || '').replace(/^(Esquina|En esa cuadra|Solo encontré una esquina)\s*·\s*/, '').split(/[,·]/)[0].trim();
   let d;
   if(r.esquina) d = r.titulo;
   else if(!r.exacto && /\d/.test(escrito) && escrito.length >= 4){ const x = detectarLocalidad(escrito); d = x ? x.resto : escrito.split(',')[0]; }
@@ -2070,6 +2191,7 @@ async function buscarAhora(){
         const [c, d] = await Promise.allSettled([buscarNominatim(t, 5, true), buscarPhoton(t, 5, true)]);
         todos = [...(c.value||[]), ...(d.value||[]), ...todos];
       }
+      if(!todos.some(r=> r.exacto)){ try{ todos.push(...await direccionGeoref(t)); }catch(e){} }
       const vistos = new Set();
       res = todos.filter(r=>{ const k = r.lat.toFixed(4)+','+r.lng.toFixed(4); if(vistos.has(k)) return false; vistos.add(k); return true; })
                  .sort((x,y)=> (y.exacto - x.exacto)).slice(0, 7);
