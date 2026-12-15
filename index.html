@@ -600,7 +600,7 @@ body.navegando #top, body.navegando #fabs, body.navegando #sheet{opacity:0!impor
    fotos en IndexedDB, el resto en localStorage.
    ============================================================ */
 'use strict';
-const VERSION = '4.12';
+const VERSION = '4.13';
 
 /* ---------- Íconos (trazos propios, estilo lineal) ---------- */
 const ICONOS = {
@@ -827,25 +827,133 @@ map.attributionControl.setPrefix(false);
 map.attributionControl.addAttribution('Direcciones: <a href="https://www.argentina.gob.ar/georef" target="_blank" rel="noopener">Servicio Georef</a>');
 map.on('moveend', ()=>{ const c = map.getCenter(); lsSet('vista_mapa', JSON.stringify({lat:c.lat, lng:c.lng, z:map.getZoom()})); });
 
-/* Mapas sin clave: OpenStreetMap (muestra los números de las casas; en modo oscuro se invierte por CSS)
-   y satélite de Esri con los nombres de las calles encima. */
+/* Mapas sin clave:
+   - Calles: OpenFreeMap (datos del mapa libre, gratis). Lo dibuja el teléfono y lo que baja queda guardado:
+     sin señal se sigue viendo la zona del recorrido, que se baja sola cuando hay internet.
+     Si el teléfono no puede dibujarlo, se usa el mapa de siempre (OpenStreetMap, sólo con internet).
+   - Satélite de Esri con los nombres de las calles encima (sólo con internet). */
+const ML_JS = 'https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.js', ML_CSS = 'https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css';
+const MLL_JS = 'https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js';
+const OFM = 'https://tiles.openfreemap.org', CACHE_MAPA = 'mapa-calles-v1';
+const ATRIB_OFM = '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
 const CAPAS = {
   calles:  ()=> L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, className:'base-osm', attribution:'© OpenStreetMap'}),
   satelite:()=> L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {maxZoom:19, attribution:'© Esri · Maxar'}),
   rotulos: ()=> L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', {maxZoom:19}),
+  vectorial:()=> L.maplibreGL({style:'ofm://tiles.openfreemap.org/styles/' + (temaActual() === 'dark' ? 'dark' : 'liberty'), attribution:ATRIB_OFM, interactive:false}),
 };
-let capaBase = null, capaRotulos = null;
+// Pedir una pieza del mapa: lo que ya está guardado no se vuelve a bajar
+async function pedirMapa(url, signal){
+  let c = null; try{ c = await caches.open(CACHE_MAPA); }catch(e){}
+  if(/\/planet\/[^/]+\/\d+\/|\/fonts\/|\/sprites\/|\/natural_earth\//.test(url)){
+    const g = c && await c.match(url); if(g) return g;
+    const r = await fetch(url, {signal});
+    if(r.status === 204 || r.status === 404) return null;                 // zona sin datos (mar, campo)
+    if(!r.ok) throw new Error('mapa ' + r.status);
+    if(c) await c.put(url, r.clone()).catch(()=>{});
+    return r;
+  }
+  // El estilo y la lista de piezas pueden cambiar: primero internet (unos segundos), si no hay, lo guardado
+  if(navigator.onLine !== false){
+    try{
+      const ctrl = new AbortController(), t = setTimeout(()=> ctrl.abort(), 3500);
+      if(signal) signal.addEventListener('abort', ()=> ctrl.abort());
+      const r = await fetch(url, {signal:ctrl.signal, cache:'no-cache'}); clearTimeout(t);
+      if(!r.ok) throw new Error('mapa ' + r.status);
+      if(c) await c.put(url, r.clone()).catch(()=>{});
+      return r;
+    }catch(e){ if(signal && signal.aborted) throw e; }
+  }
+  const g = c && await c.match(url); if(g) return g;
+  throw new Error('sin señal');
+}
+function protocoloMapa(){
+  if(protocoloMapa.listo) return; protocoloMapa.listo = true;
+  maplibregl.addProtocol('ofm', async (params, abort)=>{
+    const url = 'https://' + params.url.slice(6);
+    const r = await pedirMapa(url, abort && abort.signal);
+    if(params.type === 'json'){
+      if(!r) return {data:{}};
+      const t = await r.text(), j = JSON.parse(t.split(OFM).join('ofm://tiles.openfreemap.org'));
+      const v = /\/planet\/([^/]+)\//.exec(t); if(v && /\/planet$/.test(url)) notarVersionMapa(v[1]);
+      return {data:j};
+    }
+    if(params.type === 'string') return {data: r ? await r.text() : ''};
+    return {data: r ? await r.arrayBuffer() : new ArrayBuffer(0)};
+  });
+}
+// OpenFreeMap renueva los datos cada tanto: lo guardado de una versión vieja se borra
+function notarVersionMapa(v){
+  const antes = lsGet('ofm_ver', ''); lsSet('ofm_ver', v);
+  if(!antes || antes === v) return;
+  caches.open(CACHE_MAPA).then(c=> c.keys().then(ks=> ks.forEach(k=>{ if(k.url.includes('/planet/') && !k.url.includes('/planet/' + v + '/')) c.delete(k); }))).catch(()=>{});
+}
+function realzarCalles(capa){
+  try{
+    const ml = capa.getMaplibreMap(); if(!ml || temaActual() === 'dark') return;
+    const hacer = ()=>{ [['road_minor_casing', '#9ea4ae'], ['road_service_track_casing', '#aab0ba'], ['road_link_casing', '#9ea4ae'], ['road_secondary_tertiary_casing', '#d29a4a']].forEach(([id, c])=>{ if(ml.getLayer(id)) ml.setPaintProperty(id, 'line-color', c); }); };
+    if(ml.isStyleLoaded()) hacer(); else ml.once('style.load', hacer);
+  }catch(e){}
+}
+function hayWebGL(){ try{ const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); }catch(e){ return false; } }
+let _cargaVectorial = null;
+function cargarVectorial(){
+  if(_cargaVectorial) return _cargaVectorial;
+  _cargaVectorial = new Promise((ok, mal)=>{
+    if(!hayWebGL() || !window.caches || !window.Promise) return mal(new Error('no se puede'));
+    const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = ML_CSS; document.head.appendChild(css);
+    const js = (src, sig)=>{ const s = document.createElement('script'); s.src = src; s.onload = sig; s.onerror = ()=> mal(new Error('no cargó ' + src)); document.head.appendChild(s); };
+    js(ML_JS, ()=> js(MLL_JS, ()=>{ try{ protocoloMapa(); ok(); }catch(e){ mal(e); } }));
+  });
+  _cargaVectorial.catch(()=>{});
+  return _cargaVectorial;
+}
+let capaBase = null, capaRotulos = null, _vectorialFalla = false;
+function capaVectorialActiva(){ return !!(capaBase && capaBase._vectorial); }
 function aplicarCapa(){
   const estilo = lsGet('capa','calles');
   if(capaBase) map.removeLayer(capaBase);
   if(capaRotulos){ map.removeLayer(capaRotulos); capaRotulos = null; }
+  capaBase = null;
   if(estilo === 'satelite'){
     capaBase = CAPAS.satelite().addTo(map);
     capaRotulos = CAPAS.rotulos().addTo(map);
-  }else{
-    capaBase = CAPAS.calles().addTo(map);
+    return;
   }
+  if(!_vectorialFalla && window.maplibregl && L.maplibreGL){
+    try{ capaBase = CAPAS.vectorial().addTo(map); capaBase._vectorial = true; realzarCalles(capaBase); return; }catch(e){ _vectorialFalla = true; capaBase = null; }
+  }
+  capaBase = CAPAS.calles().addTo(map);
+  if(!_vectorialFalla) cargarVectorial().then(()=>{ if(lsGet('capa','calles') !== 'satelite' && !capaVectorialActiva()) aplicarCapa(); }).catch(()=>{ _vectorialFalla = true; });
 }
+// Bajar la zona del recorrido para tenerla sin señal: las piezas por donde pasa el camino y alrededor de cada domicilio
+const _bajadas = new Set(); let _tBajar = null;
+function tileXY(lat, lng, z){ const n = 2 ** z, r = lat * Math.PI / 180; return [Math.floor((lng + 180) / 360 * n), Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n)]; }
+function bajarZona(camino, lugares){
+  if(navigator.onLine === false || !capaVectorialActiva()) return;
+  clearTimeout(_tBajar); _tBajar = setTimeout(()=> bajarZonaYa(camino || [], lugares || []).catch(()=>{}), 4000);
+}
+async function bajarZonaYa(camino, lugares){
+  const ver = lsGet('ofm_ver', ''); if(!ver) return;
+  const z = 14, piezas = new Set();
+  camino.forEach(p=> piezas.add(tileXY(p[0], p[1], z).join('/')));
+  lugares.forEach(p=>{ const [x, y] = tileXY(p[0], p[1], z); for(let dx = -1; dx <= 1; dx++) for(let dy = -1; dy <= 1; dy++) piezas.add((x + dx) + '/' + (y + dy)); });
+  const lista = [];
+  [...piezas].slice(0, 400).forEach(k=>{ let [x, y] = k.split('/').map(Number);
+    for(let zz = z; zz >= 6; zz--){ lista.push(zz + '/' + x + '/' + y); x = Math.floor(x / 2); y = Math.floor(y / 2); } });
+  const faltan = [...new Set(lista)].filter(k=> !_bajadas.has(ver + '/' + k));
+  // las letras de los nombres de las calles
+  const fuentes = new Set();
+  try{ const c = await caches.open(CACHE_MAPA); const est = await c.match(OFM + '/styles/' + (temaActual() === 'dark' ? 'dark' : 'liberty'));
+    if(est) (await est.json()).layers.forEach(l=>{ const f = l.layout && l.layout['text-font']; if(Array.isArray(f) && f.every(x=> typeof x === 'string')) fuentes.add(f.join(',')); }); }catch(e){}
+  const urls = [...faltan.map(k=> OFM + '/planet/' + ver + '/' + k + '.pbf'), ...[...fuentes].map(f=> OFM + '/fonts/' + f + '/0-255.pbf')];
+  let i = 0;
+  const trabajar = async ()=>{ while(i < urls.length){ if(navigator.onLine === false) return; const u = urls[i++]; try{ await pedirMapa(u); }catch(e){} } };
+  await Promise.all([trabajar(), trabajar(), trabajar()]);
+  faltan.forEach(k=> _bajadas.add(ver + '/' + k));
+}
+addEventListener('offline', ()=> toast('Sin señal: el mapa muestra lo que quedó guardado', {ms:3500}));
+addEventListener('online', ()=>{ toast('Volvió la señal'); claveRuta = ''; if(typeof redibujar === 'function') redibujar(); });
 function aplicarTema(){
   const t = lsGet('tema','auto');
   const oscuro = t === 'oscuro' || (t === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -1012,6 +1120,7 @@ async function dibujarRutaPorCalles(puntos, intento){
   const clave = navModo + '|' + puntos.map(p=>p.lat.toFixed(5)+','+p.lng.toFixed(5)).join(';');
   if(clave === claveRuta && rutaCalles) return;
   claveRuta = clave;
+  if(intento === 1 && navigator.onLine === false){ const g = rutaGuardada(); if(g && g.clave === clave){ try{ pintarRutaCalles(g.ruta, puntos); resumenRuta += ' · guardado'; pintarSalida(); return; }catch(e){} } }
   if(intento === 1){ resumenRuta = 'Trazando el camino por las calles…'; pintarSalida(); }
   try{
     const perfil = navModo === 'auto' ? {srv:'routed-car', p:'driving'} : {srv:'routed-foot', p:'foot'};
@@ -1023,21 +1132,37 @@ async function dibujarRutaPorCalles(puntos, intento){
     const j = await r.json();
     if(clave !== claveRuta || navActivo) return;
     if(j.code !== 'Ok' || !j.routes || !j.routes.length) throw new Error('sin trazado');
-    const coords = decodePoly6(j.routes[0].geometry);
-    if(coords.length < 2) throw new Error('sin trazado');
-    quitarRuta();
-    rutaCallesBorde = L.polyline(coords, {color: temaActual()==='dark' ? '#0c0e14' : '#ffffff', weight:8, opacity:.9, lineJoin:'round', lineCap:'round', interactive:false}).addTo(map);
-    rutaCalles = L.polyline(coords, {color:colorVar('--brand'), weight:4.5, opacity:.95, lineJoin:'round', lineCap:'round', interactive:false}).addTo(map);
-    const km = j.routes[0].distance/1000, min = Math.round(j.routes[0].duration/60);
-    if(typeof armarCamino === 'function') try{ armarCamino(j.routes[0], puntos); }catch(e){}
-    resumenRuta = `Recorrido: ${km.toFixed(1).replace('.', ',')} km · ${min >= 60 ? Math.floor(min/60)+' h '+(min%60)+' min' : min+' min'} ${navModo==='auto'?'en auto':'a pie'}`;
-    pintarSalida();
+    if(decodePoly6(j.routes[0].geometry).length < 2) throw new Error('sin trazado');
+    pintarRutaCalles(j.routes[0], puntos);
+    guardarRuta(clave, j.routes[0]);
   }catch(e){
     if(clave !== claveRuta) return;
-    if(intento < 3){ setTimeout(()=>{ claveRuta=''; dibujarRutaPorCalles(puntos, intento+1); }, intento*1500); return; }
-    claveRuta = ''; resumenRuta = 'No se pudo trazar el camino (¿hay señal?)'; quitarRuta(); pintarSalida();
+    const sinSenal = navigator.onLine === false;
+    if(intento < 3 && !sinSenal){ setTimeout(()=>{ claveRuta=''; dibujarRutaPorCalles(puntos, intento+1); }, intento*1500); return; }
+    // Sin señal: el último camino guardado, o el que ya está en el mapa
+    const g = rutaGuardada();
+    if(g && g.clave === clave){ try{ pintarRutaCalles(g.ruta, puntos); resumenRuta += ' · guardado'; pintarSalida(); return; }catch(e2){} }
+    claveRuta = '';
+    if(rutaCalles){ resumenRuta = 'Sin señal: se ve el último camino trazado'; pintarSalida(); return; }
+    resumenRuta = 'No se pudo trazar el camino (¿hay señal?)'; quitarRuta(); pintarSalida();
   }
 }
+function pintarRutaCalles(ruta, puntos){
+  const coords = decodePoly6(ruta.geometry);
+  quitarRuta();
+  rutaCallesBorde = L.polyline(coords, {color: temaActual()==='dark' ? '#0c0e14' : '#ffffff', weight:8, opacity:.9, lineJoin:'round', lineCap:'round', interactive:false}).addTo(map);
+  rutaCalles = L.polyline(coords, {color:colorVar('--brand'), weight:4.5, opacity:.95, lineJoin:'round', lineCap:'round', interactive:false}).addTo(map);
+  const km = ruta.distance/1000, min = Math.round(ruta.duration/60);
+  if(typeof armarCamino === 'function') try{ armarCamino(ruta, puntos); }catch(e){}
+  resumenRuta = `Recorrido: ${km.toFixed(1).replace('.', ',')} km · ${min >= 60 ? Math.floor(min/60)+' h '+(min%60)+' min' : min+' min'} ${navModo==='auto'?'en auto':'a pie'}`;
+  pintarSalida();
+}
+// El último camino queda guardado en el teléfono (sin los datos que no se usan) para verlo sin señal
+function guardarRuta(clave, r){
+  try{ lsSet('ruta_guardada', JSON.stringify({clave, ruta:{geometry:r.geometry, distance:r.distance, duration:r.duration,
+    legs:(r.legs || []).map(l=>({distance:l.distance, duration:l.duration, steps:(l.steps || []).map(s=>({name:s.name, ref:s.ref, distance:s.distance, duration:s.duration, geometry:s.geometry, maneuver:{type:s.maneuver && s.maneuver.type, modifier:s.maneuver && s.maneuver.modifier}}))}))}})); }catch(e){}
+}
+function rutaGuardada(){ try{ return JSON.parse(lsGet('ruta_guardada', 'null')); }catch(e){ return null; } }
 
 /* ---------- Lista del recorrido ---------- */
 function coincide(s){
@@ -1103,12 +1228,17 @@ function pintarLista(){
     if(el && n > 0){ el.classList.remove('hidden'); el.lastElementChild.textContent = n; }
   }));
 }
+function textoSubRec(){
+  const n = stops.length, ok = stops.filter(s=>s.estado==='notificada').length;
+  if(!n) return 'Sin domicilios todavía';
+  return `${n} domicilio${n===1?'':'s'} · ${n-ok} por recorrer` + (typeof totalRuta === 'string' && totalRuta ? ' · ' + totalRuta.replace(/ (en auto|a pie)$/, '') : '');
+}
 function pintarResumen(){
   const n = stops.length, ok = stops.filter(s=>s.estado==='notificada').length;
   const aus = stops.filter(s=>s.estado==='ausente').length, pend = n - ok - aus;
   $('#nPend').textContent = pend; $('#nOk').textContent = ok; $('#nAus').textContent = aus;
   $('#nombreRec').textContent = recActivo().nombre;
-  $('#subRec').textContent = n ? `${n} domicilio${n===1?'':'s'} · ${n-ok} por recorrer` : 'Sin domicilios todavía';
+  $('#subRec').textContent = textoSubRec();
   const pct = n ? Math.round(ok*100/n) : 0;
   $('#anillo').style.strokeDashoffset = 138.2 * (1 - pct/100);
   $('#anilloTxt').textContent = pct + '%';
@@ -2663,7 +2793,7 @@ $('#navAusente').onclick = ()=> siguienteTrasLlegar('ausente');
    - «Ver por qué calles ir»: cada tramo, «Por Av. 44 hasta Ruta 36 · 9,2 km · ahí doblá a la derecha»
    Los nombres vienen del servidor de rutas (mapa libre): donde el mapa tiene mal un número, también sale mal acá.
    ============================================================ */
-let caminoRuta = [], tramosMapa = [], capaEtiquetas = null;
+let caminoRuta = [], tramosMapa = [], capaEtiquetas = null, totalRuta = '';
 function nombreCorto(n, ref){
   n = String(n || '').trim();
   const r = /^(?:ruta|autov[ií]a|autopista)\s+(?:provincial|nacional|prov\.?|nac\.?)?\s*(?:n[°º]\s*)?(\d{1,3})\b/i.exec(n)
@@ -2723,13 +2853,19 @@ function armarCamino(ruta, puntos){
   pintarEtiquetasCalles(); pintarCaminoProxima(); pintarTramosLista();
   const b = $('#btnCalles'); if(b) b.hidden = !caminoRuta.some(l=> l.tramos.length);
   const chip = $('#chipRuta');
+  totalRuta = tiempoTxt(ruta.duration) + ' · ' + distTxt(ruta.distance) + (navModo === 'auto' ? ' en auto' : ' a pie');
   if(chip){ chip.innerHTML = ic('clock', 'sm') + '<span>Todo el recorrido: <b>' + tiempoTxt(ruta.duration) + '</b> · ' + distTxt(ruta.distance) + (navModo === 'auto' ? ' en auto' : ' a pie') + '</span>'; chip.hidden = false; }
+  pintarSubRec();
+  // la zona del recorrido queda guardada para verla sin señal
+  if(typeof bajarZona === 'function'){ const cam = []; caminoRuta.forEach(l=> l.tramos.forEach(t=> t.coords.forEach((p, i)=>{ if(i % 4 === 0) cam.push(p); }))); bajarZona(cam, puntos.map(p=> [p.lat, p.lng])); }
 }
 function borrarCamino(){
   caminoRuta = []; tramosMapa = []; if(capaEtiquetas) capaEtiquetas.clearLayers();
   pintarCaminoProxima(); pintarTramosLista(); const b = $('#btnCalles'); if(b) b.hidden = true;
   const chip = $('#chipRuta'); if(chip) chip.hidden = true;
+  totalRuta = ''; pintarSubRec();
 }
+function pintarSubRec(){ const el = $('#subRec'); if(el && typeof textoSubRec === 'function') el.textContent = textoSubRec(); }
 function capaDeEtiquetas(){
   if(capaEtiquetas) return capaEtiquetas;
   if(!map.getPane('etiquetas')){ const p = map.createPane('etiquetas'); p.style.zIndex = 550; p.style.pointerEvents = 'none'; }
@@ -2927,7 +3063,7 @@ function pintarTramosLista(){ document.querySelectorAll('[data-tramo]').forEach(
    ============================================================ */
 $('#btnMas').onclick = ()=>{
   const t = lsGet('tema','auto');
-  abrirHoja(`<h4>Opciones</h4>
+  abrirHoja(`<h4>Opciones</h4>${typeof totalRuta === 'string' && totalRuta ? `<button class="opc" id="mTotal"><span class="bola">${ic('clock')}</span><span class="t"><b>Todo el recorrido: ${escapar(totalRuta)}</b><small>${stops.filter(esPendiente).length} domicilio(s) por recorrer · tocá para ver por qué calles ir</small></span></button>` : ''}
     ${opcion('mAct','chart','Mi actividad','Cuánto notificaste, día por día')}
     ${opcion('mCompartir','share','Compartir recorrido','Pasarlo a otro teléfono con un QR o un link')}
     ${opcion('mImportar','list','Cargar una lista','Pegar muchas direcciones de una vez')}
@@ -2945,6 +3081,7 @@ $('#btnMas').onclick = ()=>{
     ${opcion('mBorrar','trash','Vaciar este recorrido','Borra todos sus domicilios y fotos','peligro')}
     <div class="version">Reparto de Cédulas · versión ${VERSION}${UMAMI_ID && !estadisticasActivas() ? ' · este aparato no se cuenta' : ''}</div>`, ()=>{
     $('#mAct').onclick = ()=>{ cerrarHoja(); abrirActividad(); };
+    if($('#mTotal')) $('#mTotal').onclick = ()=>{ cerrarHoja(); setTimeout(abrirCallesRecorrido, 350); };
     $('#mCompartir').onclick = ()=>{ cerrarHoja(); abrirCompartir(); };
     $('#mImportar').onclick = ()=>{ cerrarHoja(); setTimeout(abrirImportar, 250); };
     $('#mInforme').onclick = ()=>{ cerrarHoja(); generarInforme(); };
