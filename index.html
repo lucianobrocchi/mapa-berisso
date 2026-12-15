@@ -573,7 +573,7 @@ body.navegando #top, body.navegando #fabs, body.navegando #sheet{opacity:0!impor
    fotos en IndexedDB, el resto en localStorage.
    ============================================================ */
 'use strict';
-const VERSION = '4.7';
+const VERSION = '4.8';
 
 /* ---------- Íconos (trazos propios, estilo lineal) ---------- */
 const ICONOS = {
@@ -1962,10 +1962,30 @@ function coordsDeTexto(t){
     return ok(v(g[1], g[2], g[3]) * (/s/i.test(g[4]) ? -1 : 1), v(g[5], g[6], g[7]) * (/[wo]/i.test(g[8]) ? -1 : 1)); }
   return null;
 }
-function resultadoCoords(c){ return {lat:c.lat, lng:c.lng, titulo:'Lugar de las coordenadas', sub:c.lat.toFixed(5) + ', ' + c.lng.toFixed(5), exacto:true, coords:true}; }
+function resultadoCoords(c, nombre){
+  return {lat:c.lat, lng:c.lng, titulo: nombre || 'Lugar de las coordenadas', sub:(nombre ? 'Google Maps · ' : '') + c.lat.toFixed(5) + ', ' + c.lng.toFixed(5), exacto:true, coords:true, nombre: nombre || ''};
+}
+// Nombre del lugar dentro de un link largo de Google Maps: "C. 215 & C. 492, Abasto, Provincia de Buenos Aires" → "Calle 215 y Calle 492, Abasto"
+function nombreDeGoogle(url){
+  const m = /\/maps\/place\/([^/@?]+)/.exec(url || ''); if(!m) return '';
+  let n; try{ n = decodeURIComponent(m[1].replace(/\+/g, ' ')); }catch(e){ return ''; }
+  if(/°|^\s*-?\d+\.\d+/.test(n)) return '';            // son coordenadas, no un nombre
+  return n.replace(/\bC\.\s*/g, 'Calle ').replace(/\s*&\s*/g, ' y ')
+    .replace(/,\s*(Provincia de Buenos Aires|Buenos Aires|Argentina|B\d{4}[A-Z]{0,3})(?=,|$)/gi, '').replace(/\bB\d{4}[A-Z]{0,3}\s+/g, '').replace(/\s{2,}/g, ' ').trim();
+}
+// Link corto de "Compartir" de Google Maps (maps.app.goo.gl/…): lo abre la app en su servidor y saca el lugar
+const _reLinkCorto = /https:\/\/(?:maps\.app\.goo\.gl|goo\.gl\/maps)\/[\w\-?=&%.\/]+/i;
+function linkCorto(t){ const m = _reLinkCorto.exec(t || ''); return m ? m[0] : null; }
+async function abrirLinkCorto(u){
+  const r = await fetch('/api/link?u=' + encodeURIComponent(u));
+  if(!r.ok) throw new Error('link');
+  const j = await r.json(), c = j.url && coordsDeTexto(j.url);
+  if(!c) throw new Error('sin lugar');
+  return resultadoCoords(c, nombreDeGoogle(j.url));
+}
 function avisoSinEsquina(t){
   const x = esCruce(t), conLoc = x && (Array.isArray(x) ? x[2] : x.loc);
-  return conLoc ? 'No encontré esa esquina en el mapa. Revisá los números o marcala tocando el mapa. También podés pegar acá las coordenadas de Google Maps.'
+  return conLoc ? 'No encontré esa esquina en el mapa. Revisá los números o marcala tocando el mapa. También podés pegar acá el link de «Compartir» de Google Maps.'
     : 'No encontré esa esquina. Probá agregando la localidad, por ejemplo «' + escapar(t.split(',')[0]) + ' El Peligro».';
 }
 async function buscarCruce(t, vigente){
@@ -1979,7 +1999,7 @@ function mostrarResultados(lista, aviso, sugerencias, cargando){
   lista = lista.filter(r=>{ const k = (r.titulo + '|' + r.sub).toLowerCase(); if(vistos.has(k)) return false; vistos.add(k); return true; });
   if(sugerencias){
     const t = q.value.trim();
-    cajaRes.innerHTML = (coordsDeTexto(t) ? '' : `<div class="res" id="rBuscarTodo" role="button"><span class="ico-c">${ic('search')}</span>
+    cajaRes.innerHTML = (coordsDeTexto(t) || linkCorto(t) ? '' : `<div class="res" id="rBuscarTodo" role="button"><span class="ico-c">${ic('search')}</span>
       <span style="min-width:0"><b>Buscar “${escapar(t)}”</b><small>${esEntre(t) ? 'Entre calles' : esEsquina(t) ? 'Esquina' : 'Búsqueda completa, con número'}</small></span></div>`)
       + (cargando ? `<div class="res-vacio" style="padding:12px 16px">${cargando}</div>` : '')
       + lista.map((r,i)=>`<div class="res" data-r="${i}" role="button"><span class="ico-c">${ic(r.esquina?'target':'pin')}</span>
@@ -1990,7 +2010,7 @@ function mostrarResultados(lista, aviso, sugerencias, cargando){
     return;
   }
   if(!lista.length){
-    cajaRes.innerHTML = `<div class="res-vacio">${aviso || 'No encontré esa dirección.<br>Probá con calle y número, o marcala tocando el mapa.<br>También podés pegar acá las coordenadas de Google Maps (mantené apretado el lugar y copiá los números).'}</div>
+    cajaRes.innerHTML = `<div class="res-vacio">${aviso || 'No encontré esa dirección.<br>Probá con calle y número, o marcala tocando el mapa.<br>También podés pegar acá el link de «Compartir» de Google Maps, o las coordenadas del lugar.'}</div>
       <button class="res" style="width:100%;border:0;background:transparent;text-align:left" id="rMarcar"><span class="ico-c">${ic('pinplus')}</span><span><b>Marcar en el mapa</b><small>Tocá el lugar exacto</small></span></button>`;
     $('#rMarcar').onclick = ()=>{ const t = q.value.trim(); cerrarResultados(); activarModoMapa(modoBusqueda, t); };
   }else{
@@ -2081,7 +2101,7 @@ function elegirResultado(r){
     if(st) reubicarParada(st, r.lat, r.lng, nombre);
     return;
   }
-  if(r.coords){ map.setView([r.lat, r.lng], Math.max(map.getZoom(), 17)); nuevaCedulaEnPunto(r.lat, r.lng); return; }
+  if(r.coords){ map.setView([r.lat, r.lng], Math.max(map.getZoom(), 17)); nuevaCedulaEnPunto(r.lat, r.lng, r.nombre || undefined, r.nombre ? 'Lugar de Google Maps' : undefined); return; }
   abrirNuevaCedula(r, nombre);
 }
 function abrirNuevaCedula(r, nombre, via){
@@ -2115,8 +2135,8 @@ function abrirNuevaCedula(r, nombre, via){
 }
 let _ncToken = null;
 // Punto marcado en el mapa: abre la cédula y completa sola la dirección de ese lugar
-async function nuevaCedulaEnPunto(lat, lng, pre){
-  const token = abrirNuevaCedula({lat, lng, titulo:'Punto marcado en el mapa', sub:'', exacto:true}, pre || '', 'mapa');
+async function nuevaCedulaEnPunto(lat, lng, pre, titulo){
+  const token = abrirNuevaCedula({lat, lng, titulo: titulo || 'Punto marcado en el mapa', sub:'', exacto:true}, pre || '', titulo ? 'google' : 'mapa');
   if(pre) return;
   const campo = $('#ncDir'); campo.placeholder = 'Buscando la dirección…';
   let dir = null; try{ dir = await direccionDePunto(lat, lng); }catch(e){}
@@ -2144,7 +2164,14 @@ q.addEventListener('input', ()=>{
   const t = q.value.trim(); $('#btnLimpiarQ').hidden = !t;
   clearTimeout(_tSug);
   if(t.length < 3){ cerrarResultados(); return; }
-  const co = coordsDeTexto(t); if(co){ ++_idBusq; mostrarResultados([resultadoCoords(co)], null, true); return; }
+  const co = coordsDeTexto(t); if(co){ ++_idBusq; mostrarResultados([resultadoCoords(co, nombreDeGoogle(t))], null, true); return; }
+  const lc = linkCorto(t);
+  if(lc){
+    const id = ++_idBusq; mostrarResultados([], null, true, 'Abriendo el link de Google Maps…');
+    abrirLinkCorto(lc).then(r=>{ if(id === _idBusq) mostrarResultados([r], null, true); })
+      .catch(()=>{ if(id === _idBusq) mostrarResultados([], null, true, 'No pude abrir ese link. Probá copiando las coordenadas del lugar.'); });
+    return;
+  }
   const cruce = esCruce(t);
   if(cruce){
     // Las esquinas tardan más (hay que traer el trazado de cada calle): se buscan cuando dejás de escribir
@@ -2178,7 +2205,9 @@ async function buscarAhora(){
   const t = q.value.trim();
   if(t.length < 3){ toast('Escribí la calle y el número'); return; }
   clearTimeout(_tSug); const id = ++_idBusq;
-  const co = coordsDeTexto(t); if(co){ mostrarResultados([resultadoCoords(co)]); return; }
+  const co = coordsDeTexto(t); if(co){ mostrarResultados([resultadoCoords(co, nombreDeGoogle(t))]); return; }
+  const lc = linkCorto(t);
+  if(lc){ try{ const r = await abrirLinkCorto(lc); if(id === _idBusq) mostrarResultados([r]); }catch(e){ if(id === _idBusq) mostrarResultados([], 'No pude abrir ese link de Google Maps. Probá copiando las coordenadas del lugar.'); } return; }
   const esq = esCruce(t);
   cajaRes.innerHTML = `<div class="res-vacio">${esq ? 'Buscando la esquina… (puede tardar unos segundos)' : 'Buscando…'}</div>`; cajaRes.classList.add('ver');
   try{

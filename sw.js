@@ -2,7 +2,7 @@
    - La página: siempre intenta bajar la última versión; sin internet usa la copia guardada.
    - Librerías y tipografía (CDN): se guardan una vez y se reusan.
    - Todo lo demás (mapas, búsquedas, rutas, estadísticas): directo a internet, nunca se guarda. */
-const CACHE = 'cedulas-v6';
+const CACHE = 'cedulas-v7';
 const CORE = [
   './', './index.html', './manifest.json', './icono.svg',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
@@ -24,6 +24,8 @@ self.addEventListener('fetch', e=>{
   if(req.method !== 'GET') return;
   let url; try{ url = new URL(req.url); }catch(_){ return; }
 
+  // Pedidos al servidor de la app (ej: abrir links de Google Maps): directo, nunca se guardan
+  if(url.origin === self.location.origin && url.pathname.startsWith('/api/')) return;
   // La página (misma dirección): primero internet, si no hay, la copia guardada
   if(url.origin === self.location.origin){
     e.respondWith(
