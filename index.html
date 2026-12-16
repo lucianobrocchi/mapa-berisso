@@ -600,7 +600,7 @@ body.navegando #top, body.navegando #fabs, body.navegando #sheet{opacity:0!impor
    fotos en IndexedDB, el resto en localStorage.
    ============================================================ */
 'use strict';
-const VERSION = '4.14';
+const VERSION = '4.15';
 
 /* ---------- Íconos (trazos propios, estilo lineal) ---------- */
 const ICONOS = {
@@ -2069,11 +2069,12 @@ async function buscarEsquina(a, b, loc, vigente){
   let abandonada = false; const vig = ()=> !abandonada && (!vigente || vigente());
   const pg = esquinaGeoref(a, b, loc).catch(()=> []);
   const po = crucesDe([a, b], loc, vig).then(l=> l.filter(x=> x.ps[0]).map(x=>
-    ({lat:x.ps[0].lat, lng:x.ps[0].lng, titulo:`${a} y ${b}`, sub:'Esquina' + (x.loc ? ' · ' + x.loc : ''), exacto:x.ps[0].exacto, esquina:true})));
+    ({lat:x.ps[0].lat, lng:x.ps[0].lng, titulo:`${a} y ${b}`, sub:'Esquina' + (x.loc ? ' · ' + x.loc : ''), exacto:x.ps[0].exacto, esquina:true})))
+    .catch(()=> []);      // sin buscador (sin señal): queda vacío y se sigue con lo de abajo
   const g = await pg;
   let osm;
   if(g.length){
-    osm = await Promise.race([po.catch(()=> []), new Promise(r=> setTimeout(()=> r(null), 6000))]);
+    osm = await Promise.race([po, new Promise(r=> setTimeout(()=> r(null), 6000))]);
     if(osm === null){ abandonada = true; osm = []; }
   }else osm = await po;
   if(vigente && !vigente()) throw new Error('vieja');
@@ -2089,13 +2090,200 @@ async function buscarEsquina(a, b, loc, vigente){
   const e = await estimarEsquina(a, b, loc, vigente);
   return e ? [e] : [];
 }
+/* ---------- Esquinas que no están en el mapa, estimadas con las piezas del mapa de calles ----------
+   Las piezas del mapa de calles (las mismas que se guardan para usarlo sin señal) traen el nombre y el trazado de cada calle.
+   Con ellas se estima una esquina que el mapa no tiene, sin pedirle nada más al buscador (y sin señal, si la zona quedó guardada):
+   - por la numeración de las calles que sí están: sobre la 215, la 492 queda 4 números antes de la 496;
+   - y si la calle se corta justo donde iría la que falta, la esquina es ahí (pasa mucho en el campo: el mapa llega
+     hasta la esquina y la calle de tierra que cruza no está cargada). Ej: 215 y 492, Abasto. */
+function leerCallesPieza(buf, z, x, y){
+  // Formato de las piezas: "vector tile" (protobuf). Sólo se lee la capa con los nombres de las calles.
+  const b = new Uint8Array(buf); let p = 0;
+  const varint = ()=>{ let r = 0, s = 1, c; do{ c = b[p++]; r += (c & 127) * s; s *= 128; }while(c >= 128); return r; };
+  const saltar = t=>{ if(t === 0) varint(); else if(t === 1) p += 8; else if(t === 2){ const l = varint(); p += l; } else if(t === 5) p += 4; else throw new Error('pieza'); };
+  const dec = new TextDecoder(), texto = (a, e)=> dec.decode(b.subarray(a, e));
+  const out = [];
+  while(p < b.length){
+    const k = varint();
+    if(k >> 3 !== 3 || (k & 7) !== 2){ saltar(k & 7); continue; }
+    const fin = varint() + p;
+    let nombre = '', ext = 4096; const claves = [], valores = [], feats = [];
+    while(p < fin){
+      const kk = varint(), f = kk >> 3, t = kk & 7;
+      if(f === 1 && t === 2){ const l = varint(); nombre = texto(p, p + l); p += l; if(nombre !== 'transportation_name'){ p = fin; break; } }
+      else if(f === 2 && t === 2){ const l = varint(); feats.push([p, p + l]); p += l; }
+      else if(f === 3 && t === 2){ const l = varint(); claves.push(texto(p, p + l)); p += l; }
+      else if(f === 4 && t === 2){
+        const l = varint(), e = p + l; let v = null;
+        while(p < e){ const kv = varint(), fv = kv >> 3, tv = kv & 7;
+          if(fv === 1 && tv === 2){ const ll = varint(); v = texto(p, p + ll); p += ll; }
+          else if(tv === 0){ const n = varint(); v = fv === 6 ? ((n % 2) ? -(n + 1) / 2 : n / 2) : fv === 7 ? !!n : n; }
+          else saltar(tv); }
+        valores.push(v);
+      }
+      else if(f === 5 && t === 0) ext = varint();
+      else saltar(t);
+    }
+    if(nombre !== 'transportation_name'){ p = fin; continue; }
+    const n = 2 ** z, aLng = px=> (x + px / ext) / n * 360 - 180,
+          aLat = py=> Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + py / ext) / n))) * 180 / Math.PI;
+    for(const [a, e] of feats){
+      p = a; const tags = [], geo = []; let tipo = 0;
+      while(p < e){
+        const kk = varint(), f = kk >> 3, t = kk & 7;
+        if(f === 2 && t === 2){ const l = varint() + p; while(p < l) tags.push(varint()); }
+        else if(f === 3 && t === 0) tipo = varint();
+        else if(f === 4 && t === 2){ const l = varint() + p; while(p < l) geo.push(varint()); }
+        else saltar(t);
+      }
+      if(tipo !== 2) continue;                                   // sólo líneas
+      const pr = {}; for(let i = 0; i + 1 < tags.length; i += 2) pr[claves[tags[i]]] = valores[tags[i + 1]];
+      const nom = String(pr['name:latin'] || pr.name || ''), ref = String(pr.ref || '');
+      if(!nom && !ref) continue;
+      const lineas = []; let cx = 0, cy = 0, linea = null;
+      for(let i = 0; i < geo.length;){
+        const cmd = geo[i] & 7, cnt = geo[i] >> 3; i++;
+        if(cmd === 7) continue;
+        for(let j = 0; j < cnt && i + 1 < geo.length; j++){
+          const dx = geo[i++], dy = geo[i++];
+          cx += (dx >> 1) ^ -(dx & 1); cy += (dy >> 1) ^ -(dy & 1);
+          if(cmd === 1 || !linea){ linea = []; lineas.push(linea); }
+          linea.push([aLng(cx), aLat(cy)]);
+        }
+      }
+      lineas.forEach(c=>{ if(c.length > 1) out.push({nombre:nom, ref, c}); });
+    }
+    p = fin;
+  }
+  return out;
+}
+const _memPiezas = new Map();
+async function versionMapa(){
+  const v = lsGet('ofm_ver', ''); if(v) return v;
+  const r = await pedirMapa(OFM + '/planet'); if(!r) return '';
+  const m = /\/planet\/([^/]+)\//.exec(await r.text()); if(!m) return '';
+  notarVersionMapa(m[1]); return m[1];
+}
+function callesDePieza(ver, x, y){
+  const k = ver + '/' + x + '/' + y; if(_memPiezas.has(k)) return _memPiezas.get(k);
+  if(_memPiezas.size > 80) _memPiezas.clear();
+  const pr = pedirMapa(OFM + '/planet/' + ver + '/14/' + x + '/' + y + '.pbf').then(async r=> r ? leerCallesPieza(await r.arrayBuffer(), 14, x, y) : []);
+  _memPiezas.set(k, pr); pr.catch(()=> _memPiezas.delete(k));
+  return pr;
+}
+// "Calle 215", "Avenida 7", "215" → 215 (las diagonales y las "bis" son otra cosa)
+const numCalle = t=>{ const m = /^(?:calle|avenida|av\.?)?\s*(\d{1,3})$/i.exec(String(t || '').trim()); return m ? +m[1] : null; };
+// Con las esquinas de la calle F con otras numeradas (h: [{M, p}]), dónde cae el número N: entre dos de ellas o siguiendo la cuenta (hasta 6 números)
+function calcularPorNumero(h, N){
+  let mejor = null;
+  for(let i = 0; i < h.length; i++) for(let j = i + 1; j < h.length; j++){
+    const a = h[i], b = h[j]; if(a.M === b.M) continue;
+    const d = distM(a.p, b.p), porNum = d / Math.abs(b.M - a.M);
+    if(porNum < 40 || porNum > 260 || d > 2500) continue;                 // espaciado de cuadras razonable
+    const t = (N - a.M) / (b.M - a.M), entre = t > 0 && t < 1;
+    const fuera = Math.min(Math.abs(N - a.M), Math.abs(N - b.M));
+    if(!entre && fuera > 6) continue;
+    const nota = (entre ? 0 : 1000) + fuera * 10 + Math.abs(b.M - a.M);
+    if(!mejor || nota < mejor.nota) mejor = {nota, entre, fuera, a, b, lat: a.p[0] + (b.p[0] - a.p[0]) * t, lng: a.p[1] + (b.p[1] - a.p[1]) * t};
+  }
+  return mejor;
+}
+// ¿La calle F se corta justo donde iría el número N? (un final de verdad: no la continúa otro tramo ni la pieza de al lado)
+function finEnNumero(LF, est, N){
+  const tope = est.entre ? 0.3 : 0.6;        // si ya cae entre dos esquinas conocidas, el final tiene que estar más justo
+  const {a, b} = est, k = Math.cos(a.p[0] * Math.PI / 180), M = 111000;
+  const ax = a.p[1] * k * M, ay = a.p[0] * M, vx = b.p[1] * k * M - ax, vy = b.p[0] * M - ay, L = Math.hypot(vx, vy);
+  if(L < 1) return null;
+  const ux = vx / L, uy = vy / L;
+  let mejor = null;
+  for(const l of LF) for(const [e, s] of [[l[0], l[1]], [l[l.length - 1], l[l.length - 2]]]){
+    const ex = e[0] * k * M - ax, ey = e[1] * M - ay, t = ex * ux + ey * uy;
+    if(Math.abs(-ex * uy + ey * ux) > 40) continue;                         // sobre la línea de la calle
+    const dif = Math.abs(a.M + t / L * (b.M - a.M) - N);
+    if(dif > tope || (mejor && dif >= mejor.dif)) continue;
+    const dx = e[0] * k * M - s[0] * k * M, dy = e[1] * M - s[1] * M, ds = Math.hypot(dx, dy); if(ds < 0.5) continue;
+    const q = {lng: (e[0] * k * M + dx / ds * 20) / (k * M), lat: (e[1] * M + dy / ds * 20) / M};   // 20 m más allá del final
+    if(distACalle(q, LF, k) < 8) continue;                                  // la calle sigue: no es un final
+    mejor = {dif, lat:e[1], lng:e[0]};
+  }
+  return mejor;
+}
+function esquinaPorNumeracion(lineas, a, b, Na, Nb){
+  const porNum = new Map();
+  for(const l of lineas){ const n = numCalle(l.nombre); if(n == null) continue; if(!porNum.has(n)) porNum.set(n, []); porNum.get(n).push(l.c); }
+  const deCalle = F=>{ const nb = nombreParaBuscar(F), n = numCalle(nb);
+    return n != null ? (porNum.get(n) || []) : lineas.filter(l=> mismaCalle(l.nombre, nb) || (l.ref && numRuta(nb) && mismaCalle(l.ref, nb))).map(l=> l.c); };
+  // Las dos calles están en el mapa: la esquina sale directo (sirve también si el buscador no contesta)
+  const LA = deCalle(a), LB = deCalle(b);
+  if(LA.length && LB.length){
+    const c = candidatosCruce(LA, LB)[0];
+    if(c && c.nota <= 60) return {lat:c.lat, lng:c.lng, sub:'Esquina', exacto: c.nota <= 30, firme:true};
+  }
+  const intentos = [];
+  if(Nb) intentos.push([a, Nb, null]);
+  if(Na) intentos.push([b, Na, null]);
+  if(Na && Nb) intentos.push([String(Na + 1), Nb, a], [String(Na - 1), Nb, a], [String(Nb + 1), Na, b], [String(Nb - 1), Na, b]);
+  let mejor = null, cerca = null;
+  for(const [F, N, reemplaza] of intentos){
+    const LF = F === a ? LA : F === b ? LB : deCalle(F); if(!LF.length) continue;
+    const nF = numCalle(nombreParaBuscar(F)), h = [];
+    for(const [M, LM] of porNum){
+      if(M === N || M === nF || Math.abs(M - N) > 8) continue;
+      candidatosCruce(LF, LM).filter(c=> c.nota <= 120).forEach(c=> h.push({M, p:[c.lat, c.lng]}));
+    }
+    const est = calcularPorNumero(h, N);
+    if(!est){
+      const s = h.filter(x=> Math.abs(x.M - N) <= 2).sort((x, y)=> Math.abs(x.M - N) - Math.abs(y.M - N))[0];
+      if(s && !reemplaza && !cerca) cerca = {lat:s.p[0], lng:s.p[1], sub:`Cerca: ${F} y ${s.M}`};
+      continue;
+    }
+    const fin = finEnNumero(LF, est, N), desde = Math.abs(N - est.a.M) <= Math.abs(N - est.b.M) ? est.a.M : est.b.M;
+    const nota = (reemplaza ? 2000 : 0) + (fin ? 5 : est.nota);
+    if(mejor && nota >= mejor.nota) continue;
+    mejor = fin ? {nota, lat:fin.lat, lng:fin.lng, firme:!reemplaza, sub:`Esquina estimada: la ${N} no está en el mapa y la ${F} se corta ahí`}
+      : {nota, lat:est.lat, lng:est.lng, firme:!reemplaza && est.entre && est.fuera <= 2 && Math.abs(est.b.M - est.a.M) <= 4,
+         sub: reemplaza ? `Cerca: ${F} y ${N} (la ${reemplaza} no está en el mapa)`
+            : est.entre ? `Esquina estimada: entre ${est.a.M} y ${est.b.M}` : `Esquina estimada contando las cuadras desde la ${desde}`};
+  }
+  return mejor || cerca;
+}
+async function estimarConPiezas(a, b, loc, sigue){
+  const Na = numCalle(nombreParaBuscar(a)), Nb = numCalle(nombreParaBuscar(b));
+  const ver = await versionMapa(); if(!ver) return null;
+  const ref = await refBusqueda(loc), [cx, cy] = tileXY(ref[0], ref[1], 14), lineas = [];
+  let r = null;
+  for(const radio of [1, 2]){            // primero 3×3 piezas alrededor (unos 6 km), si no alcanza 5×5 (unos 10 km)
+    const piezas = [];
+    for(let dx = -radio; dx <= radio; dx++) for(let dy = -radio; dy <= radio; dy++)
+      if(radio === 1 || Math.max(Math.abs(dx), Math.abs(dy)) === radio) piezas.push([cx + dx, cy + dy]);
+    let i = 0;
+    const trabajar = async ()=>{ while(i < piezas.length && sigue()){ const [x, y] = piezas[i++]; try{ lineas.push(...await callesDePieza(ver, x, y)); }catch(e){} } };
+    await Promise.all([trabajar(), trabajar(), trabajar(), trabajar()]);
+    if(!sigue() || !lineas.length) break;
+    r = esquinaPorNumeracion(lineas, a, b, Na, Nb);
+    if(r && r.firme) break;
+  }
+  if(!r) return null;
+  const lugar = lugarDe(r.lat, r.lng, loc);
+  return {firme: !!r.firme, res: {lat:r.lat, lng:r.lng, titulo:`${a} y ${b}`, exacto: !!r.exacto, esquina:true, loc:lugar, sub: r.sub + (lugar ? ' · ' + lugar : '')}};
+}
 /* Cuando el mapa no tiene la esquina (pasa mucho en las zonas rurales de La Plata: faltan calles o no llegan hasta la ruta),
    se estima dónde queda y se avisa que es aproximada:
+   0) con las piezas del mapa de calles (ver arriba): rápido y sin pedirle más nada al buscador;
    1) una calle numerada que falta queda entre sus vecinas: la 233 entre la 232 y la 234 (o entre la 231 y la 235);
    2) una calle que en el mapa se corta antes de llegar a la ruta se prolonga en línea recta hasta la ruta. */
 async function estimarEsquina(a, b, loc, vigente){
-  const titulo = `${a} y ${b}`, limite = Date.now() + 20000;      // no más de 20 segundos estimando
+  const limite = Date.now() + 20000;      // no más de 20 segundos estimando
   const sigue = ()=> Date.now() < limite && (!vigente || vigente());
+  let dp = null;
+  try{ dp = await estimarConPiezas(a, b, loc, sigue); }catch(e){ if(vigente && !vigente()) throw e; }
+  if(dp && dp.firme) return dp.res;
+  let r = null;
+  try{ r = await estimarConBuscador(a, b, loc, vigente, sigue); }catch(e){ if(vigente && !vigente()) throw e; }
+  return r || (dp && dp.res);
+}
+async function estimarConBuscador(a, b, loc, vigente, sigue){
+  const titulo = `${a} y ${b}`;
   for(const [fija, falta] of [[a, b], [b, a]]){
     const m = /^(?:calle\s+)?(\d{1,3})$/i.exec(falta.trim()); if(!m) continue;
     const N = +m[1];
