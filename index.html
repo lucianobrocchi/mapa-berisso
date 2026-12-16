@@ -600,7 +600,7 @@ body.navegando #top, body.navegando #fabs, body.navegando #sheet{opacity:0!impor
    fotos en IndexedDB, el resto en localStorage.
    ============================================================ */
 'use strict';
-const VERSION = '4.13';
+const VERSION = '4.14';
 
 /* ---------- Íconos (trazos propios, estilo lineal) ---------- */
 const ICONOS = {
@@ -888,10 +888,31 @@ function notarVersionMapa(v){
   if(!antes || antes === v) return;
   caches.open(CACHE_MAPA).then(c=> c.keys().then(ks=> ks.forEach(k=>{ if(k.url.includes('/planet/') && !k.url.includes('/planet/' + v + '/')) c.delete(k); }))).catch(()=>{});
 }
+// Ajustes al mapa para la calle: números de las casas, nombres de las calles en cada cuadra y bordes más marcados
 function realzarCalles(capa){
   try{
-    const ml = capa.getMaplibreMap(); if(!ml || temaActual() === 'dark') return;
-    const hacer = ()=>{ [['road_minor_casing', '#9ea4ae'], ['road_service_track_casing', '#aab0ba'], ['road_link_casing', '#9ea4ae'], ['road_secondary_tertiary_casing', '#d29a4a']].forEach(([id, c])=>{ if(ml.getLayer(id)) ml.setPaintProperty(id, 'line-color', c); }); };
+    const ml = capa.getMaplibreMap(); if(!ml) return;
+    const hacer = ()=>{
+      const oscuro = temaActual() === 'dark';
+      (oscuro ? [['highway_minor', '#3a3f4b'], ['highway_path', '#2c3039'], ['highway_major_inner', '#4a4438'], ['highway_major_casing', '#6b5d45']]
+              : [['road_minor_casing', '#9ea4ae'], ['road_service_track_casing', '#aab0ba'], ['road_link_casing', '#9ea4ae'], ['road_secondary_tertiary_casing', '#d29a4a']]).forEach(([id, c])=>{ if(ml.getLayer(id)) ml.setPaintProperty(id, 'line-color', c); });
+      // Nombres: el nombre local, corto ("Calle 498" → "498"), más grande y repetido en cada cuadra para verlo cerca de las esquinas
+      const nombre = ['coalesce', ['get', 'name'], ''];
+      const corto = ['case', ['all', ['==', ['index-of', 'Calle ', nombre], 0], ['>=', ['to-number', ['slice', nombre, 6], -1], 0]], ['slice', nombre, 6], nombre];
+      const capasNombre = ['highway-name-path', 'highway-name-minor', 'highway-name-major', 'highway_name_other'].filter(id=> ml.getLayer(id));
+      capasNombre.forEach(id=>{
+        ml.setLayoutProperty(id, 'text-field', corto);
+        ml.setLayoutProperty(id, 'symbol-spacing', 110);
+        ml.setLayoutProperty(id, 'text-size', ['interpolate', ['linear'], ['zoom'], 14, 12, 16, 13.5, 18, 15]);
+        if(oscuro){ ml.setPaintProperty(id, 'text-color', '#c5cad3'); ml.setPaintProperty(id, 'text-halo-color', '#0c0e14'); ml.setPaintProperty(id, 'text-halo-width', 1.2); }
+        else { ml.setPaintProperty(id, 'text-color', '#3d4250'); ml.setPaintProperty(id, 'text-halo-color', '#ffffff'); ml.setPaintProperty(id, 'text-halo-width', 1.4); }
+      });
+      // Números de las casas (como en el mapa de antes), debajo de los nombres de las calles
+      if(!ml.getLayer('numeros-casas') && ml.getSource('openmaptiles')) ml.addLayer({id:'numeros-casas', type:'symbol', source:'openmaptiles', 'source-layer':'housenumber', minzoom:16,   // (el zoom de este mapa va uno abajo del de Leaflet: 16 = acercamiento 17)
+        layout:{'text-field':['to-string', ['get', 'housenumber']], 'text-font':['Noto Sans Regular'], 'text-size':['interpolate', ['linear'], ['zoom'], 16, 10.5, 18, 12.5], 'text-padding':1,
+          'text-variable-anchor':['center', 'top', 'bottom', 'left', 'right'], 'text-radial-offset':0.7},
+        paint:{'text-color': oscuro ? '#9097a4' : '#76695e', 'text-halo-color': oscuro ? '#0c0e14' : '#ffffff', 'text-halo-width':1}}, capasNombre[0]);
+    };
     if(ml.isStyleLoaded()) hacer(); else ml.once('style.load', hacer);
   }catch(e){}
 }
