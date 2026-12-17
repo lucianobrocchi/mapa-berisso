@@ -600,7 +600,7 @@ body.navegando #top, body.navegando #fabs, body.navegando #sheet{opacity:0!impor
    fotos en IndexedDB, el resto en localStorage.
    ============================================================ */
 'use strict';
-const VERSION = '4.15';
+const VERSION = '4.16';
 
 /* ---------- Íconos (trazos propios, estilo lineal) ---------- */
 const ICONOS = {
@@ -3442,25 +3442,45 @@ function copiarTexto(txt, btn, msg){
    ============================================================ */
 function b64urlEncode(s){ return btoa(unescape(encodeURIComponent(s))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); }
 function b64urlDecode(s){ s = s.replace(/-/g,'+').replace(/_/g,'/'); while(s.length % 4) s += '='; return decodeURIComponent(escape(atob(s))); }
-function linkRecorrido(){
-  const r = recActivo();
-  const datos = {n:r.nombre, o: r.origen ? [+(+r.origen.lat).toFixed(6), +(+r.origen.lng).toFixed(6), r.origen.dir||''] : null,
-    s: stops.map(s=>[s.dir, +(+s.lat).toFixed(6), +(+s.lng).toFixed(6), s.estado, s.nota||'', s.destinatario||'', s.expediente||''])};
-  return location.origin + location.pathname + '#r=' + b64urlEncode(JSON.stringify(datos));
+// El link va comprimido (unas 3 veces más corto: un recorrido de 50 domicilios entra en un QR). Los teléfonos viejos usan el formato de antes.
+async function comprimirTexto(txt){
+  const st = new Blob([txt]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+  const b = new Uint8Array(await new Response(st).arrayBuffer());
+  let bin = ''; for(let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+  return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+async function descomprimirTexto(s){
+  s = s.replace(/-/g,'+').replace(/_/g,'/'); while(s.length % 4) s += '=';
+  const bin = atob(s), b = new Uint8Array(bin.length); for(let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+  return await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+}
+async function linkRecorrido(){
+  const r = recActivo(), sinVacios = a=>{ while(a.length && (a[a.length-1] === '' || a[a.length-1] == null)) a.pop(); return a; };
+  const datos = {n:r.nombre, o: r.origen ? [+(+r.origen.lat).toFixed(5), +(+r.origen.lng).toFixed(5), r.origen.dir||''] : null,
+    s: stops.map(s=> sinVacios([s.dir, +(+s.lat).toFixed(5), +(+s.lng).toFixed(5), s.estado === 'pendiente' ? '' : s.estado, s.nota||'', s.destinatario||'', s.expediente||'']))};
+  const json = JSON.stringify(datos), base = location.origin + location.pathname;
+  if(typeof CompressionStream === 'function'){ try{ return base + '#z=' + await comprimirTexto(json); }catch(e){} }
+  return base + '#r=' + b64urlEncode(json);
 }
 const compartir = $('#compartir');
-function abrirCompartir(){
+async function abrirCompartir(){
   if(!stops.length){ toast('Primero cargá domicilios en el recorrido'); return; }
-  const link = linkRecorrido(); compartir.dataset.link = link; $('#compLink').value = link;
-  const box = $('#qrBox'); box.innerHTML = '';
-  try{ const qr = qrcode(0, 'L'); qr.addData(link); qr.make(); box.innerHTML = qr.createImgTag(5, 8); const im = box.querySelector('img'); im.removeAttribute('width'); im.removeAttribute('height'); im.alt = 'Código QR del recorrido'; }
-  catch(e){ box.innerHTML = '<p style="color:var(--aus);font-size:14px">El recorrido es muy grande para un QR. Usá "Copiar link" o "Compartir".</p>'; }
+  const box = $('#qrBox'); box.innerHTML = '<p style="color:var(--ink-2);font-size:14px">Preparando…</p>';
+  compartir.dataset.link = ''; $('#compLink').value = '';
   registrar('compartir'); compartir.classList.add('ver');
+  let link = '';
+  try{ link = await linkRecorrido(); }catch(e){ box.innerHTML = '<p style="color:var(--ink-2);font-size:14px">No se pudo preparar el recorrido. Probá de nuevo.</p>'; return; }
+  compartir.dataset.link = link; $('#compLink').value = link;
+  const muchos = '<p style="color:var(--ink-2);font-size:14px;line-height:1.5;margin:10px 0">Este recorrido tiene muchos domicilios para un solo código.<br>Mandalo con el botón <b>Compartir</b> (por WhatsApp, por ejemplo).</p>';
+  if(link.length > 2200){ box.innerHTML = muchos; return; }          // más largo, el código queda tan apretado que la cámara no lo lee
+  try{ const qr = qrcode(0, 'L'); qr.addData(link); qr.make(); box.innerHTML = qr.createImgTag(5, 8); const im = box.querySelector('img'); im.removeAttribute('width'); im.removeAttribute('height'); im.alt = 'Código QR del recorrido'; }
+  catch(e){ box.innerHTML = muchos; }
 }
 $('#compVolver').onclick = ()=> compartir.classList.remove('ver');
-$('#compCopiar').onclick = e=> copiarTexto(compartir.dataset.link || '', e.currentTarget, 'Link copiado');
+$('#compCopiar').onclick = e=>{ if(compartir.dataset.link) copiarTexto(compartir.dataset.link, e.currentTarget, 'Link copiado'); };
 $('#compWA').onclick = ()=>{
   const link = compartir.dataset.link || '', msg = 'Recorrido de cédulas: ' + link;
+  if(!link) return;
   try{ if(navigator.share){ navigator.share({title:'Recorrido de cédulas', text:'Recorrido de cédulas', url:link}).catch(()=>{}); return; } }catch(_){}
   if(!window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank')) copiarTexto(link, null, 'Link copiado: pegalo en WhatsApp');
 };
@@ -3484,11 +3504,18 @@ function chequearMudanza(){
   registrar('recorrido_importado', {paradas:n}); irSnap('half');
   return true;
 }
+const _reLinkRec = /[#&]([rz])=([^&]+)/;
 async function chequearImportar(){
   if(chequearMudanza()) return;
-  const m = (location.hash||'').match(/[#&]r=([^&]+)/); if(!m) return;
-  let d; try{ d = JSON.parse(b64urlDecode(m[1])); }catch(e){ limpiarHash(); return; }
+  const m = (location.hash||'').match(_reLinkRec); if(!m) return;
   limpiarHash();
+  let d;
+  try{
+    if(m[1] === 'z' && typeof DecompressionStream !== 'function'){ alerta('No se pudo abrir el recorrido', 'Este navegador es muy viejo para abrirlo. Actualizá Chrome (o el navegador del teléfono) y volvé a tocar el link.'); return; }
+    d = JSON.parse(m[1] === 'z' ? await descomprimirTexto(m[2]) : b64urlDecode(m[2]));
+  }catch(e){ alerta('No se pudo abrir el recorrido', 'El link llegó incompleto. Pedí que te lo manden de nuevo con el botón «Compartir».'); return; }
+  // si hay otro aviso abierto (o la bienvenida), esperar a que se cierre para no taparlo
+  for(let i = 0; i < 600 && ($('#dialogo').classList.contains('ver') || $('#intro').classList.contains('ver')); i++) await new Promise(r=> setTimeout(r, 300));
   const arr = Array.isArray(d) ? d : (d && d.s);
   const nombre = (d && d.n) || 'Recorrido recibido';
   const orig = (d && d.o) ? {lat:+d.o[0], lng:+d.o[1], dir:d.o[2] || 'Punto de salida'} : null;
@@ -3501,6 +3528,8 @@ async function chequearImportar(){
   almacen.lista.push(r); almacen.activo = r.id; guardarAlmacen(); aplicarRecorrido();
   registrar('recorrido_importado', {paradas:recibidos.length}); toast('Recorrido guardado'); irSnap('half');
 }
+// Con la app ya abierta, tocar un link de recorrido sólo cambia el final de la dirección: también hay que mirarlo
+addEventListener('hashchange', ()=>{ if(_listo && (_reLinkRec.test(location.hash) || /[#&]m=/.test(location.hash))) chequearImportar(); });
 
 /* ============================================================
    Informe imprimible (con fotos)
@@ -3705,8 +3734,9 @@ abrirDB().then(()=>{
   _listo = true;
   redibujar(); iniciarSortable();
   requestAnimationFrame(()=>{ irSnap(stops.length ? 'half' : 'peek'); if(stops.length) setTimeout(encuadrar, 400); });
+  const llegaRecorrido = _reLinkRec.test(location.hash || '');
   chequearImportar();
-  if(!lsGet('vio_intro','')) mostrarIntro();
+  if(!lsGet('vio_intro','') && !llegaRecorrido) mostrarIntro();      // si te mandaron un recorrido, primero eso (la bienvenida sale la próxima vez)
   else if(lsGet('vio_ayuda','') || stops.length) estadoPermiso().then(e=>{ if(e === 'granted') pedirUbicacion(); });
 });
 if('serviceWorker' in navigator) window.addEventListener('load', ()=> navigator.serviceWorker.register('sw.js').catch(()=>{}));
